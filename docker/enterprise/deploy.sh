@@ -123,6 +123,25 @@ set -a
 . "$runtime_config"
 set +a
 
+# Versioned filenames allow old and new servers to read their own installers
+# throughout an upgrade. Stage each copy before exposing it to readers.
+client_source=$source_dir/desktop-clients
+client_target=$MOSSWORK_DATA_ROOT/desktop-clients
+mkdir -p "$client_target"
+chmod 755 "$client_target"
+for installer in "mosswork-company-windows-amd64-${version#v}.exe" "mosswork-company-macos-arm64-${version#v}.dmg"; do
+  if [ -s "$client_source/$installer" ]; then
+    staged=$(mktemp "$client_target/.installer.XXXXXX")
+    if ! install -m 644 "$client_source/$installer" "$staged" || ! mv -f "$staged" "$client_target/$installer"; then
+      rm -f "$staged"
+      exit 1
+    fi
+  elif [ ! -s "$client_target/$installer" ]; then
+    echo "Missing matching client installer: $client_source/$installer" >&2
+    exit 1
+  fi
+done
+
 release_dir=$install_dir/releases/$version
 mkdir -p "$release_dir"
 for file in compose.release.yml init-databases.sh prepare.sh deploy.sh start.sh stop.sh; do

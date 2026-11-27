@@ -64,9 +64,12 @@ services:
       MOSSWORK_SANDBOX_IMAGE: ${MOSSWORK_APP_IMAGE:?Run installer}
       MOSSWORK_SANDBOX_HOST_DATA_DIR: ${MOSSWORK_DATA_ROOT}/app
       MOSSWORK_DEFAULT_TIMEZONE: ${MOSSWORK_DEFAULT_TIMEZONE:-Asia/Shanghai}
+      MOSSWORK_COMPANY_URL: ${MOSSWORK_COMPANY_URL:-}
+      MOSSWORK_ENTERPRISE_RELEASE_SOURCE: ${MOSSWORK_ENTERPRISE_RELEASE_SOURCE:-}
     secrets: [im_identity]
     volumes:
       - ${MOSSWORK_DATA_ROOT}/app:/data/.mosswork
+      - ${MOSSWORK_DATA_ROOT}/desktop-clients:/data/.mosswork/desktop-clients:ro
       - ${MOSSWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
     networks: [default, internal]
     depends_on:

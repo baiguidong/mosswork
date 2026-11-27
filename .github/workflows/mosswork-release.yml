@@ -140,15 +140,11 @@ jobs:
           set -euo pipefail
           python3 tools/export_public_source.py --output "$RUNNER_TEMP/source"
           python3 tools/check_public_source.py --root "$RUNNER_TEMP/source"
-          mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/deploy/moss-server"
+          mkdir -p "$RUNNER_TEMP/release"
           tar -czf "$RUNNER_TEMP/release/mosswork-source-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/source" .
           for package in moss-harness moss-memory moss-browser moss-gateway; do
             uv build --project "$RUNNER_TEMP/source" --package "$package" --wheel --out-dir "$RUNNER_TEMP/release"
           done
-          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
-          cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
-          sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
-          tar -czf "$RUNNER_TEMP/release/moss-server-deploy-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/deploy" moss-server
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" scripts/install-moss-server.sh > "$RUNNER_TEMP/release/install-moss-server.sh"
           chmod +x "$RUNNER_TEMP/release/install-moss-server.sh"
       - uses: actions/upload-artifact@v4
@@ -215,6 +211,8 @@ jobs:
         with:
           go-version-file: source/desktop/src/go.mod
           cache-dependency-path: source/desktop/src/go.sum
+      - name: Test the configured installer entry on its native OS
+        run: uv run --frozen pytest tests/unit/deployment/test_client_installer.py -q
       - name: Build dashboard
         working-directory: source/dashboard
         run: |
@@ -358,7 +356,7 @@ jobs:
   image:
     if: ${{ !inputs.qualify_clients_only }}
     name: Server images (${{ matrix.arch }})
-    needs: source
+    needs: [source, client]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -408,12 +406,29 @@ jobs:
           docker image save "$app" "$im" "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           # Require the offline installer to reload the exported release payload.
           docker image rm "$app" "$im" "$database"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'client-*'
+          path: ${{ runner.temp }}/clients
+          merge-multiple: true
+      - name: Bundle matching desktop installers with the server deployment
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
+          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
+          cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
+          sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
+          for installer in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"; do
+            test -s "$RUNNER_TEMP/clients/$installer"
+            mv "$RUNNER_TEMP/clients/$installer" "$RUNNER_TEMP/deploy/moss-server/desktop-clients/"
+          done
+          tar -czf "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/deploy" moss-server
       - name: Test offline install from archives and already-loaded images
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/offline"
-          ln -s "$RUNNER_TEMP/assets/moss-server-deploy-${RELEASE_TAG}.tar.gz" "$RUNNER_TEMP/offline/"
+          ln -s "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" "$RUNNER_TEMP/offline/"
           ln -s "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz" "$RUNNER_TEMP/offline/"
           cd "$RUNNER_TEMP/offline"
           sha256sum ./*.tar.gz | sed 's|  ./|  |' > SHA256SUMS.txt
@@ -422,6 +437,8 @@ jobs:
               --version "$RELEASE_TAG" \
               --install-dir "$RUNNER_TEMP/moss-server-smoke" --bind 127.0.0.1 --port 18088
             curl --fail --silent --show-error http://127.0.0.1:18088/api/health/ready
+            curl -fsS http://127.0.0.1:18088/api/auth/client-downloads/windows | cmp - "$RUNNER_TEMP/deploy/moss-server/desktop-clients/mosswork-company-windows-amd64-${RELEASE_VERSION}.exe"
+            curl -fsS http://127.0.0.1:18088/api/auth/client-downloads/macos | cmp - "$RUNNER_TEMP/deploy/moss-server/desktop-clients/mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"
             if [[ "$attempt" == 1 ]]; then
               sudo cp "$RUNNER_TEMP/moss-server-smoke/initial-admin.json" "$RUNNER_TEMP/initial-admin-before.json"
               rm "moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
@@ -584,7 +601,7 @@ jobs:
 
           Sudograph: the portable compiler worker tarball is built from packages/sudograph-worker with a locked dependency graph, installed-byte manifest and compiler interoperability receipts. This package requires Node.js 22.21 or later and an installed Sudograph compiler; it does not by itself qualify native management, customer grants or comment delivery.
 
-          Server: Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
+          Server: the deployment archive includes both version-matched desktop installers for offline login-page downloads. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
 
           Install on a Linux Docker host with shell tools, curl and Compose v2; Python is not required:
 

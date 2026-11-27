@@ -48,6 +48,16 @@ elif 'init' in args:
 """
     )
     docker.chmod(0o755)
+    bundle = tmp_path / "deployment"
+    shutil.copytree(SCRIPTS, bundle)
+    releases = bundle / "desktop-clients"
+    releases.mkdir()
+    for version in ("0.0.3", "0.0.4"):
+        for name in (
+            f"mosswork-company-windows-amd64-{version}.exe",
+            f"mosswork-company-macos-arm64-{version}.dmg",
+        ):
+            (releases / name).write_bytes(name.encode())
     install = tmp_path / "nested parent" / "installation"
     env = {key: value for key, value in os.environ.items() if not key.startswith("MOSSWORK_")}
     env.update(PATH=str(binary) + os.pathsep + env["PATH"], DEPLOY_TEST_ROOT=str(tmp_path))
@@ -59,7 +69,7 @@ elif 'init' in args:
         upgrade=False,
         directory=install,
         script=None,
-        source=SCRIPTS,
+        source=bundle,
     ):
         if script:
             command = ["bash", str(directory / script)]
@@ -88,10 +98,17 @@ elif 'init' in args:
     return install, run, calls
 
 
-def test_first_install_and_restart_keep_secrets_private(shell_deployment):
+def test_first_install_and_restart_keep_secrets_private(shell_deployment, tmp_path):
     install, run, calls = shell_deployment
     result = run()
     assert result.returncode == 0, result.stderr
+    for name in (
+        "mosswork-company-windows-amd64-0.0.3.exe",
+        "mosswork-company-macos-arm64-0.0.3.dmg",
+    ):
+        assert (install / "data/desktop-clients" / name).read_bytes() == (
+            tmp_path / "deployment/desktop-clients" / name
+        ).read_bytes()
     config = (install / ".env").read_text()
     initial = (install / "initial-admin.json").read_bytes()
     password = json.loads(initial)["password"]
@@ -158,6 +175,18 @@ def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment)
     assert sum("init" in call for call in calls()) == 1
 
 
+def test_missing_installer_stops_upgrade_before_service_shutdown(shell_deployment, tmp_path):
+    install, run, calls = shell_deployment
+    assert run().returncode == 0
+    before = len(calls())
+    (tmp_path / "deployment/desktop-clients/mosswork-company-macos-arm64-0.0.4.dmg").unlink()
+    result = run("v0.0.4", upgrade=True)
+    assert result.returncode != 0
+    assert "Missing matching client installer" in result.stderr
+    assert (install / "current").resolve().name == "v0.0.3"
+    assert not any("stop" in call for call in calls()[before:])
+
+
 def test_copied_directory_uses_new_project_port_and_data(shell_deployment, tmp_path):
     install, run, calls = shell_deployment
     assert run().returncode == 0
@@ -195,8 +224,12 @@ def test_release_template_is_deployed_in_place_before_start(shell_deployment, tm
         "init-databases.sh",
     ):
         shutil.copy2(SCRIPTS / name, bundle / name)
+    shutil.copytree(tmp_path / "deployment/desktop-clients", bundle / "desktop-clients")
     (bundle / ".env").write_text(
-        (SCRIPTS / ".env.example").read_text().replace("@@MOSSWORK_RELEASE_TAG@@", "v0.0.3")
+        (SCRIPTS / ".env.example")
+        .read_text()
+        .replace("@@MOSSWORK_RELEASE_TAG@@", "v0.0.3")
+        .replace("MOSSWORK_COMPANY_URL=\n", "MOSSWORK_COMPANY_URL=https://company.example.test/\n")
     )
     result = run(directory=bundle, script="start.sh")
     assert result.returncode != 0
@@ -207,6 +240,7 @@ def test_release_template_is_deployed_in_place_before_start(shell_deployment, tm
     result = run(directory=bundle, script="start.sh")
     assert result.returncode == 0, result.stderr
     assert (bundle / "data/.fake-users").exists()
+    assert "MOSSWORK_COMPANY_URL=https://company.example.test/\n" in (bundle / ".env").read_text()
 
 
 @pytest.mark.parametrize("tag", ["main", "v0.0.3/evil", "v0.0.3\n"])

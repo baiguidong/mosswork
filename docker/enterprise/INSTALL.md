@@ -1,6 +1,16 @@
 # moss-server 镜像部署
 
-服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**，从[GitHub Releases](https://github.com/sudoprivacy/mosswork/releases)下载 macOS ARM64 DMG 或 Windows x64 EXE；安装后填写服务端地址。
+服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。员工从内网打开登录页，选择「下载客户端」即可取得完整安装包。
+
+## 客户端默认服务器地址
+
+在部署目录的 `.env` 中设置员工可访问的服务端根地址，例如：
+
+```dotenv
+MOSSWORK_COMPANY_URL=https://ai.example.com/
+```
+
+首次部署前可编辑部署包中的 `.env`。已有实例修改安装目录中的 `.env` 后，运行 `sudo bash /opt/moss-server/start.sh` 重新载入容器配置。员工在登录页下载企业安装 ZIP，完整解压后运行 `Install.cmd`（Windows）或 `Install.command`（macOS），按原生安装提示完成安装。下次打开客户端即可登录。地址留空或省略时，登录页提供原始 EXE 和 DMG，客户端沿用现有默认地址。修改服务端配置后，请下载新包以取得新地址。
 
 ## 一键安装
 
@@ -25,7 +35,7 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
   sudo bash -s -- --install-dir /srv/moss-server --bind 127.0.0.1 --port 8088
 ```
 
-在线安装按主机架构下载部署包与镜像包，校验两个文件的 SHA-256，通过 `docker load` 导入同一发行版本的镜像，生成数据库密码和通信密钥，执行迁移、创建首个管理员，并等待服务健康。脚本不需要 Python、Node 或包管理器。初始凭据只写入权限为 `0600` 的文件：
+在线安装按主机架构下载部署包与镜像包，校验两个归档的 SHA-256。部署包内含同版本的 Windows 和 macOS 客户端安装包。安装器通过 `docker load` 导入同一发行版本的镜像，生成数据库密码和通信密钥，执行迁移、创建首个管理员，并等待服务健康。脚本不需要 Python、Node 或包管理器。初始凭据只写入权限为 `0600` 的文件：
 
 ```sh
 sudo cat /opt/moss-server/initial-admin.json
@@ -41,6 +51,7 @@ sudo cat /opt/moss-server/initial-admin.json
 | `/opt/moss-server/docker-compose.yml` | 可直接使用的 Compose 文件 |
 | `/opt/moss-server/start.sh`、`stop.sh` | 已部署实例的日常启停，分别执行 Compose `up` 和 `down` |
 | `/opt/moss-server/deploy.sh` | 首次部署和升级 |
+| `<MOSSWORK_DATA_ROOT>/desktop-clients/` | 发行安装器部署的客户端文件，容器只读挂载到 `/data/.mosswork/desktop-clients` |
 | `/opt/moss-server/data/` | 数据库、应用数据、媒体和通信密钥 |
 | `/opt/moss-server/current/` | 最近一次成功启动版本的 Compose 和部署工具 |
 | `/opt/moss-server/releases/<tag>/` | 各版本部署文件 |
@@ -66,7 +77,7 @@ sudo bash /opt/moss-server/stop.sh
 
 ## 复制为另一个环境
 
-将同一 Release 的部署包解压到新目录，编辑其中的 `.env`，将 `MOSSWORK_PROJECT_NAME` 和 `MOSSWORK_PORT` 改成未占用的项目名和端口。`MOSSWORK_DATA_ROOT` 留空时自动创建该目录内的 `data/`，也可指定独立的绝对路径。镜像导入后，在解压出的 `moss-server/` 目录执行部署命令，将示例中的版本替换为部署包的版本。
+将同一 Release 的部署包解压到新目录，编辑其中的 `.env`，将 `MOSSWORK_PROJECT_NAME` 和 `MOSSWORK_PORT` 改成未占用的项目名和端口。`MOSSWORK_DATA_ROOT` 留空时自动创建该目录内的 `data/`，也可指定独立的绝对路径。两个客户端安装包位于解压目录下的 `moss-server/desktop-clients/`。镜像导入后，在解压出的 `moss-server/` 目录执行部署命令，将示例中的版本替换为部署包的版本。
 
 ```sh
 sudo bash deploy.sh --version v0.0.7 --install-dir "$PWD"

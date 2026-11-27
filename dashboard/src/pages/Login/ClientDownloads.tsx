@@ -51,6 +51,11 @@ export default function ClientDownloads() {
       <p className={styles.version}>
         {t("login.clientDownloads.version", { version: downloads.version })}
       </p>
+      {downloads.configured && (
+        <p className={styles.version}>
+          {t("login.clientDownloads.installConfigured")}
+        </p>
+      )}
       <div className={styles.links}>
         <a
           href={downloads.windows_url}

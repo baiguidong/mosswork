@@ -103,7 +103,7 @@ curl -sS http://127.0.0.1:8088/api/health/ready
 
 1. 浏览器打开已配置的员工访问地址，使用刚创建的管理员账号登录。
 2. 在左侧“管理 → 模型”配置至少一个可用模型服务；在“管理 → 用户”创建测试员工并授予所需权限，准备可供员工使用的专家。
-3. 给员工分发与服务器兼容的 Mac/Windows 企业客户端。只部署服务器不能自动生成完整的员工安装包，构建入口见[桌面说明](../../desktop/README.md)（English）。
+3. 给员工分发与服务器兼容的 Mac/Windows 企业客户端。源码部署时，将 `mosswork-company-windows-amd64-<version>.exe` 和 `mosswork-company-macos-arm64-<version>.dmg` 放入宿主机 `MOSSWORK_DATA_ROOT/app/desktop-clients/`。员工从登录页的「下载客户端」取得安装包。也可以通过 `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` 或 `config.json` 的 `enterprise_release_source` 指定服务端可读目录。
 4. 员工在桌面客户端登录后，打开左侧“设置”分组的“本地工作目录”，确认默认目录或点击“更换文件夹”选择项目。让专家读取一份样例文件并输出摘要，确认成果和历史可查看。
 5. 检查同事消息、附件与实际需要的群聊，再修改测试员工权限并核对配置通知。手动发布配置通知的入口是左侧“管理 → 应用设置”的“应用更新”标签。完整企业备份与恢复还需另做演练。
 
@@ -152,6 +152,8 @@ sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.ym
 | `MOSSWORK_DOCKER_SOCKET` / `MOSSWORK_DOCKER_GID` | 可由环境文件覆盖；Docker Engine socket 路径与实际组号 |
 | `MOSSWORK_MEDIA_HTTP_ORIGINS` | 可由环境文件覆盖；管理员批准的 HTTP 生图 origin，逗号分隔，默认空；精确匹配域名和端口，无通配符。例如显式配置 `http://image-service.example.internal:3001` |
 | `MOSSWORK_DEFAULT_TIMEZONE` | 可由环境文件覆盖；默认 Asia/Shanghai，用户日期和定时任务沿用服务器设置 |
+| `MOSSWORK_COMPANY_URL` | 安装时预设的员工登录服务器根地址，例如 `https://ai.example.com/`。留空沿用客户端默认地址。修改部署环境后重新创建服务端容器，新下载的安装包使用新设置。 |
+| `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` | 可由环境文件覆盖；企业客户端安装包目录，默认容器内 `MOSSWORK_HOME/desktop-clients`；目录中应包含当前 server 版本的 Windows `.exe` 和 macOS `.dmg` |
 
 迁移已有部署时，先核对原有环境变量、数据库和密钥与上表的对应关系；保留原数据与密钥，按下节执行升级，不运行 `prepare.sh`。
 

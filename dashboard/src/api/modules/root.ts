@@ -2,6 +2,7 @@ import { request } from "../request";
 
 export interface ClientDownloads {
   version: string;
+  configured?: boolean;
   windows_url: string;
   macos_url: string;
 }

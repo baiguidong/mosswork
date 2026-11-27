@@ -34,7 +34,7 @@
 | 本地组件 | moss-harness、moss-memory、moss-browser、moss-gateway 四个 wheel，源码位于 `packages/` |
 | 下载附件 | 公开源码、部署包、`install-moss-server.sh`、构建记录、镜像 ID 与 SHA-256 |
 
-CI 不发布 macOS Intel、Windows ARM、Linux 客户端、PyPI 包或独立 portable 下载包。两个客户端和 amd64 服务端镜像都成功后才发布 GitHub Release，任一失败不会发布部分版本。预发布 tag（如 `v0.0.12b1`）标记为 prerelease，不更新正式版 `latest`。已公开的 Release 不允许覆盖。
+CI 不发布 macOS Intel、Windows ARM、Linux 客户端、PyPI 包或独立 portable 下载包。服务端部署包的 `desktop-clients/` 目录包含同次构建的 Windows EXE 和 macOS DMG。离线安装验证会从登录页下载接口读取文件并与原件逐字节比对。两个客户端和 amd64 服务端镜像都成功后才发布 GitHub Release，任一失败不会发布部分版本。预发布 tag（如 `v0.0.12b1`）标记为 prerelease，不更新正式版 `latest`。已公开的 Release 不允许覆盖。
 
 原生自动更新还需要同次构建生成的完整 Mac 应用 ZIP 和内嵌完整运行时的 Windows 程序，文件名以 `-update.zip` / `-update.exe` 结尾。不得把 NSIS 安装器当作待替换的程序文件。`tools/desktop_update_manifest.py` 从实际文件生成 `desktop-update.json`，客户端和发布器共用 `desktop/src/internal/desktopupdate/targets.json` 的目标清单。生成清单后再写入 `SHA256SUMS.txt`。预发布版本不生成稳定更新清单。
 

@@ -32,6 +32,21 @@ _DATABASE_ENV_KEYS = (
 )
 
 
+def desktop_company_url() -> str:
+    """Employee-facing HTTP(S) origin provisioned with this deployment's installers."""
+    raw = os.environ.get("MOSSWORK_COMPANY_URL", "").strip()
+    if not raw:
+        return ""
+    if re.fullmatch(r"https?://(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?/?", raw):
+        try:
+            origin = urlparse(raw)
+            if origin.hostname and origin.port != 0:
+                return raw.removesuffix("/")
+        except ValueError:
+            pass
+    raise ValueError("MOSSWORK_COMPANY_URL requires an HTTP(S) origin without credentials or path")
+
+
 def database_env_configured() -> bool:
     """True when any ``MOSSWORK_DATABASE_*`` env var is set."""
     return any(os.environ.get(k) for k in _DATABASE_ENV_KEYS)
@@ -134,6 +149,10 @@ class MossworkConfig:
     login_lockout_seconds: int = 900
     cors_origins: list[str] = field(default_factory=list)
     default_timezone: str = "Asia/Shanghai"
+    # Local directory containing the version-matched enterprise desktop installers.
+    # Relative paths are resolved below the configured MOSSWORK_HOME.
+    enterprise_release_source: str = "desktop-clients"
+    company_url: str = ""
     enable_dashboard: bool = True
     dashboard_cdn_hosts: list[str] = field(default_factory=list)
     enable_api_docs: bool = False
@@ -158,6 +177,7 @@ class MossworkConfig:
 
 def _defaults_for_file() -> dict[str, Any]:
     data = asdict(MossworkConfig())
+    data.pop("company_url", None)  # Deployment environment, not a config.json setting.
     data.pop("database_in_file", None)
     db = dict(data["database"])
     db.pop("password", None)
@@ -532,6 +552,8 @@ def load_config(path: Path) -> MossworkConfig:
         v := os.environ.get("MOSSWORK_CRON_TIMEZONE")
     ):
         merged["default_timezone"] = v
+    if v := os.environ.get("MOSSWORK_ENTERPRISE_RELEASE_SOURCE"):
+        merged["enterprise_release_source"] = v
     if v := os.environ.get("MOSSWORK_CORS_ORIGINS"):
         merged["cors_origins"] = [s.strip() for s in v.split(",") if s.strip()]
     if v := os.environ.get("MOSSWORK_DASHBOARD_CDN_HOSTS"):
@@ -662,6 +684,8 @@ def load_config(path: Path) -> MossworkConfig:
         login_lockout_seconds=int(merged.get("login_lockout_seconds", 900)),
         cors_origins=list(merged.get("cors_origins") or []),
         default_timezone=str(merged.get("default_timezone") or "Asia/Shanghai"),
+        company_url=desktop_company_url(),
+        enterprise_release_source=str(merged.get("enterprise_release_source") or "desktop-clients"),
         enable_dashboard=bool(merged["enable_dashboard"]),
         dashboard_cdn_hosts=list(merged.get("dashboard_cdn_hosts") or []),
         enable_api_docs=bool(merged["enable_api_docs"]),

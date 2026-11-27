@@ -42,6 +42,12 @@ if [ -d "$data" ] && [ "$(find "$data" -mindepth 1 -maxdepth 1 -print -quit)" ];
   exit 1
 fi
 
+company_origin_pattern='^https?://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/?$'
+if [[ -n "${MOSSWORK_COMPANY_URL:-}" && ! "$MOSSWORK_COMPANY_URL" =~ $company_origin_pattern ]]; then
+  echo 'MOSSWORK_COMPANY_URL requires an HTTP(S) origin' >&2
+  exit 1
+fi
+
 random_hex() {
   od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]'
 }
@@ -84,6 +90,7 @@ MOSSWORK_APP_IMAGE=moss-server:source
 MOSSWORK_IM_IMAGE=moss-server-im:source
 MOSSWORK_MEDIA_HTTP_ORIGINS=
 MOSSWORK_DEFAULT_TIMEZONE=${MOSSWORK_DEFAULT_TIMEZONE:-Asia/Shanghai}
+MOSSWORK_COMPANY_URL=${MOSSWORK_COMPANY_URL:-}
 EOF
 )
 

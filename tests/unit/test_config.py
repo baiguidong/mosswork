@@ -18,6 +18,7 @@ def test_defaults_when_missing(tmp_path: Path):
     assert cfg.access_token_ttl_seconds == 86400
     assert cfg.enable_dashboard is True
     assert cfg.enable_api_docs is False
+    assert cfg.enterprise_release_source == "desktop-clients"
     assert cfg.device_channel_enabled is False
     assert cfg.require_setup_password is True
     assert cfg.database.driver == "sqlite"
@@ -186,6 +187,17 @@ def test_env_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert cfg.port == 7000
     assert cfg.log_level == "warning"
     assert cfg.browser_idle_timeout_minutes == 12
+
+
+def test_enterprise_release_source_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MOSSWORK_ENTERPRISE_RELEASE_SOURCE", "/srv/mosswork/clients")
+    cfg = load_config(tmp_path / "config.json")
+    assert cfg.enterprise_release_source == "/srv/mosswork/clients"
+
+    cfg_path = tmp_path / "configured.json"
+    cfg_path.write_text(json.dumps({"enterprise_release_source": "private-releases"}))
+    monkeypatch.delenv("MOSSWORK_ENTERPRISE_RELEASE_SOURCE")
+    assert load_config(cfg_path).enterprise_release_source == "private-releases"
 
 
 def test_browser_idle_timeout_defaults_and_can_be_disabled(tmp_path: Path):
@@ -469,3 +481,20 @@ def test_non_object_config_raises(tmp_path: Path):
     with pytest.raises(ValueError, match="JSON object"):
         load_config(cfg_path)
     assert cfg_path.read_text(encoding="utf-8") == "[1, 2]"
+
+
+@pytest.mark.parametrize(
+    "value", ["", "http://10.0.0.2:8088/", "https://company.example.test/", "http://[::1]:8088"]
+)
+def test_company_url_from_deployment_env(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("MOSSWORK_COMPANY_URL", value)
+    assert load_config(tmp_path / "config.json").company_url == value.rstrip("/")
+
+
+@pytest.mark.parametrize(
+    "value", ["https://user@host", "https://host/login", "https://host?x=1", "https://host:70000"]
+)
+def test_invalid_company_url_rejected(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("MOSSWORK_COMPANY_URL", value)
+    with pytest.raises(ValueError, match="MOSSWORK_COMPANY_URL"):
+        load_config(tmp_path / "config.json")

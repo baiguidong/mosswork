@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -49,7 +51,11 @@ def test_exempt_paths() -> None:
 
 
 @pytest.fixture
-async def client(tmp_path: Path):
+async def client(tmp_path: Path, request, monkeypatch):
+    monkeypatch.delenv("MOSSWORK_COMPANY_URL", raising=False)
+    if source := getattr(request, "param", None):
+        write_mosswork_config(tmp_path, enterprise_release_source=source)
+        monkeypatch.setenv("MOSSWORK_COMPANY_URL", "https://company.example.test/")
     srv = MossworkServer(home=tmp_path)
     await srv.start()
     await ensure_control_plane_bound(srv)
@@ -76,21 +82,46 @@ async def test_middleware_allows_login_without_token(client) -> None:
     assert r.status_code == 200
 
 
-@pytest.mark.parametrize("version", ["0.0.4", "0.0.5b1"])
+@pytest.mark.parametrize(
+    ("client", "version"), [(None, "0.0.4"), ("private releases", "0.0.5b1")], indirect=["client"]
+)
 async def test_public_client_downloads_match_running_server(client, monkeypatch, version) -> None:
     from octop.api.routers import auth
 
     c, _srv, home = client
     await bootstrap_admin(c, home)
     monkeypatch.setattr(auth, "__version__", version)
+    source = home / _srv.services.config.enterprise_release_source
+    source.mkdir()
+    windows = source / f"mosswork-company-windows-amd64-{version}.exe"
+    macos = source / f"mosswork-company-macos-arm64-{version}.dmg"
+    windows.write_bytes(b"windows installer")
+    macos.write_bytes(b"macos installer")
     response = await c.get("/api/auth/client-downloads")
     assert response.status_code == 200
-    base = f"https://github.com/sudoprivacy/mosswork/releases/download/v{version}"
-    assert response.json() == {
-        "version": version,
-        "windows_url": f"{base}/mosswork-company-windows-amd64-{version}.exe",
-        "macos_url": f"{base}/mosswork-company-macos-arm64-{version}.dmg",
-    }
+    links = response.json()
+    assert links["version"] == version
+    assert links["configured"] == (version == "0.0.5b1")
+    for platform, path in (("windows", windows), ("macos", macos)):
+        url = links[f"{platform}_url"]
+        assert url == f"/api/auth/client-downloads/{platform}?version={version}"
+        download = await c.get(url)
+        assert download.status_code == 200
+        if links["configured"]:
+            assert f"{path.stem}.zip" in download.headers["content-disposition"]
+            with zipfile.ZipFile(io.BytesIO(download.content)) as bundle:
+                assert bundle.testzip() is None
+                assert bundle.read("payload/server-url.txt") == b"https://company.example.test\n"
+                assert bundle.read(f"payload/mosswork{path.suffix}") == path.read_bytes()
+                entry = "Install.cmd" if platform == "windows" else "Install.command"
+                assert bundle.getinfo(entry).external_attr >> 16 & 0o100
+        else:
+            assert path.name in download.headers["content-disposition"]
+            assert download.content == path.read_bytes()
+
+    monkeypatch.setattr(auth, "__version__", "0.0.6")
+    assert (await c.get(links["windows_url"])).status_code == 404
+    assert (await c.get("/api/auth/client-downloads")).status_code == 404
 
 
 async def test_middleware_allows_api_docs_without_token(tmp_path: Path) -> None:

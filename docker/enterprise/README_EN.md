@@ -101,7 +101,7 @@ With the default loopback binding, readiness should return `{"ok":true,"checks":
 
 1. Open the configured employee access address in a browser and sign in with the administrator account just created.
 2. Under **Admin → Model Management**, configure at least one working model service; under **Admin → Users**, create a test employee with the required permissions and prepare experts employees can use.
-3. Distribute Mac/Windows enterprise clients matching the server. Deploying only the server does not automatically produce a complete employee installer; the build entry point is in [Desktop builds](../../desktop/README.md).
+3. Distribute Mac/Windows enterprise clients matching the server. For source deployments, place `mosswork-company-windows-amd64-<version>.exe` and `mosswork-company-macos-arm64-<version>.dmg` in `MOSSWORK_DATA_ROOT/app/desktop-clients/` on the host. The login page then serves them from the internal server address. Override the directory with `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` or `enterprise_release_source` in `config.json`.
 4. After the employee signs in to the desktop client, open **Settings → Local working folder**, confirm the default folder or choose **Change folder** to select a project. Have the expert read a sample file and produce a summary, then confirm the result and history are viewable.
 5. Check colleague messages, attachments and the groups actually needed, then change the test employee's permissions and verify the configuration notice. The manual notice entry point is **Admin → Application Settings → App Updates**. A complete enterprise backup and recovery drill is still required.
 
@@ -150,6 +150,8 @@ The table lists both Compose inputs and in-container process configuration. The 
 | `MOSSWORK_DOCKER_SOCKET` / `MOSSWORK_DOCKER_GID` | May be overridden by the environment file; Docker Engine socket path and actual group ID |
 | `MOSSWORK_MEDIA_HTTP_ORIGINS` | May be overridden; administrator-approved HTTP image-generation origins, comma-separated, empty by default; exact domain and port match, no wildcards. For example `http://image-service.example.internal:3001` |
 | `MOSSWORK_DEFAULT_TIMEZONE` | May be overridden; defaults to Asia/Shanghai; user dates and scheduled tasks follow the server setting |
+| `MOSSWORK_COMPANY_URL` | Employee-facing server origin provisioned during desktop installation, e.g. `https://ai.example.com/`. An empty value keeps the existing client default. Recreate the server container to apply a changed value to subsequent downloads. |
+| `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` | May be overridden; enterprise client installer directory, defaulting to `MOSSWORK_HOME/desktop-clients` in the container; it should contain the Windows `.exe` and macOS `.dmg` for the running server version |
 
 When migrating an existing deployment, first map the existing environment variables, databases and keys to this table; keep the existing data and keys and follow the upgrade section below. Do not run `prepare.sh`.
 

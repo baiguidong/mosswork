@@ -46,6 +46,8 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/login",
     "/api/auth/captcha",
     "/api/auth/client-downloads",
+    "/api/auth/client-downloads/windows",
+    "/api/auth/client-downloads/macos",
     "/api/auth/oidc/status",
     "/api/auth/oidc/start",
     "/api/auth/oidc/callback",

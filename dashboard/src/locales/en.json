@@ -5411,6 +5411,7 @@
   },
   "login": {
     "clientDownloads": {
+      "installConfigured": "Extract the ZIP, then open Install.cmd on Windows or Install.command on Mac. The company server address is included.",
       "title": "Download desktop client",
       "loading": "Loading download links…",
       "unavailable": "Download links are unavailable. Please refresh and try again.",

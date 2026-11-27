@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from octop import __version__
@@ -16,6 +17,7 @@ from octop.api.deps import _decode, current_user, extract_raw_token, get_server,
 from octop.infra.auth.captcha import current_env, ensure_captcha, load_effective, public_config
 from octop.infra.auth.tokens import session_id
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.setup.desktop_release import configured_installer, installer_path
 from octop.infra.users.email import normalize_email
 from octop.infra.users.permissions import effective_permissions
 from octop.infra.utils.locale import normalize_locale
@@ -86,22 +88,59 @@ class ChangePasswordBody(BaseModel):
 class ClientDownloadsResponse(BaseModel):
     version: str = Field(description="Version of the running server and matching desktop clients.")
     windows_url: str = Field(description="Windows x64 installer for this server version.")
+    configured: bool = Field(description="Downloads include a preconfigured server address.")
     macos_url: str = Field(description="macOS 13+ Apple Silicon installer for this server version.")
 
 
 @router.get(
     "/client-downloads",
     summary="Download desktop clients matching this server",
-    description="Public installer links for the running server version. No login is required.",
+    description="Public installer links for the running server version. Files are served by this server from its configured enterprise release source.",
     response_model=ClientDownloadsResponse,
 )
-async def client_downloads() -> ClientDownloadsResponse:
-    base = f"https://github.com/sudoprivacy/mosswork/releases/download/v{__version__}"
+def client_downloads(server: Any = Depends(get_server)) -> ClientDownloadsResponse:
+    for platform in ("windows", "macos"):
+        installer_path(server.services.config, server.paths.root, __version__, platform)
     return ClientDownloadsResponse(
         version=__version__,
-        windows_url=f"{base}/mosswork-company-windows-amd64-{__version__}.exe",
-        macos_url=f"{base}/mosswork-company-macos-arm64-{__version__}.dmg",
+        configured=bool(server.services.config.company_url),
+        windows_url=f"/api/auth/client-downloads/windows?version={__version__}",
+        macos_url=f"/api/auth/client-downloads/macos?version={__version__}",
     )
+
+
+@router.get(
+    "/client-downloads/{platform}",
+    summary="Download a matching desktop installer",
+    description="Public complete installer download from this server's configured enterprise release source.",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {
+                "application/zip": {"schema": {"type": "string", "format": "binary"}},
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+            }
+        }
+    },
+)
+def client_download(
+    platform: Literal["windows", "macos"],
+    version: str | None = None,
+    server: Any = Depends(get_server),
+) -> Response:
+    if version is not None and version != __version__:
+        raise MossworkError.localized(ErrorCode.NOT_FOUND)
+    path = installer_path(server.services.config, server.paths.root, __version__, platform)
+    if origin := server.services.config.company_url:
+        return StreamingResponse(
+            configured_installer(path, origin),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{path.stem}.zip"',
+                "Cache-Control": "no-store",
+            },
+        )
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
 
 @router.get(
