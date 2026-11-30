@@ -122,6 +122,13 @@ async def test_manifest_rejects_foreign_or_mutable_downloads(
         await desktop_update.fetch_manifest()
 
 
+@pytest.mark.parametrize("target", ["windows-amd64", "macos-arm64"])
+def test_enterprise_update_zip_is_public_only_for_matching_version(target: str) -> None:
+    prefix = "/api/update/desktop/releases/v0.0.14/"
+    assert is_jwt_exempt_path(prefix + f"mosswork-company-{target}-0.0.14.zip")
+    assert not is_jwt_exempt_path(prefix + f"mosswork-company-{target}-0.0.13.zip")
+
+
 @pytest.mark.parametrize(
     "path",
     [

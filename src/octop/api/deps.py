@@ -73,13 +73,19 @@ def is_jwt_exempt_path(path: str) -> bool:
 
 
 def is_desktop_update_path(path: str) -> bool:
-    from octop.infra.setup.desktop_update import ARTIFACT, artifact_path
+    from octop.infra.setup.desktop_update import STABLE, artifact_path
 
     if path == "/api/update/desktop/latest/desktop-update.json":
         return True
     match = re.fullmatch(r"/api/update/desktop/releases/v([^/]+)/([^/]+)", path)
-    if match is None or ARTIFACT.fullmatch(match[2]) is None:
+    if match is None:
         return False
+    version, filename = match.groups()
+    if re.fullmatch(STABLE, version) and filename in (
+        f"mosswork-company-windows-amd64-{version}.zip",
+        f"mosswork-company-macos-arm64-{version}.zip",
+    ):
+        return True
     try:
         artifact_path(match[1], match[2])
     except ValueError:
