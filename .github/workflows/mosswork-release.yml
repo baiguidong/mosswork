@@ -345,7 +345,10 @@ jobs:
           if [[ "$GREEN_HOST_PLAT" == windows-* ]]; then
             installer=("$RUNNER_TEMP"/client/mosswork-company-windows-*.exe)
             for path in "${installer[@]}"; do
-              [[ "$path" == *-update.exe ]] || export MOSSWORK_TEST_ENTERPRISE_INSTALLER="$(cygpath -w "$path")"
+              if [[ "$path" != *-update.exe ]]; then
+                MOSSWORK_TEST_ENTERPRISE_INSTALLER="$(cygpath -w "$path")"
+                export MOSSWORK_TEST_ENTERPRISE_INSTALLER
+              fi
             done
           else
             installer=("$RUNNER_TEMP"/client/*.dmg)
