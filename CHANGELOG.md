@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-11-30
+
+### Added
+
+- Serve the matching Windows and macOS installers from the enterprise login page, including on offline deployments.
+- Let enterprises preset the employee-facing server address in installers downloaded from their server.
+- Serve desktop updates from the enterprise server and distribute the update files as a separate deployment archive.
+
 ## [0.0.12] - 2026-11-27
 
 ### Fixed
