@@ -7,6 +7,8 @@ from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.execution import ExecutionConflict, ExecutionRepo
 from octop.infra.db.repos.threads import ThreadRepo
+from octop.infra.db.repos.usage import UsageRepo
+from octop.infra.db.repos.user_policies import UserPolicyRepo
 from octop.infra.db.repos.users import UserRepo
 
 
@@ -166,6 +168,20 @@ def test_desktop_model_proxy_shares_slots_and_honors_the_desktop_lease(execution
     repo.reserve_model(
         *fence(server), key="server-model", provider="test", tokens=30, quota_remaining=100
     )
+
+
+def test_enterprise_usage_counts_toward_native_model_reservations(execution):
+    pool, repo, user = execution
+    UserPolicyRepo(pool).set(user, "token_quota", "100")
+    usage = UsageRepo(pool)
+    usage.charge_enterprise_tokens(user, 20)
+    usage.charge_enterprise_tokens(user, 15)
+    assert usage.total_tokens_for_user(user) == 35
+    submit(repo, user)
+    run = claim(repo)
+    repo.reserve_model(*fence(run), key="fits", provider="test", tokens=65, quota_remaining=None)
+    with pytest.raises(ExecutionConflict, match="token_quota_exceeded"):
+        repo.reserve_model(*fence(run), key="over", provider="test", tokens=1, quota_remaining=None)
 
 
 def test_default_unlimited_models_keep_quota_and_identity_checks(execution):

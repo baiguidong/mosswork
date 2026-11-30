@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from octop.infra.db.pool import DatabasePool
+from octop.infra.db.repos.usage import enterprise_token_total
 from octop.infra.utils.ulid import new_ulid
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -1219,7 +1220,9 @@ class ExecutionRepo:
                     "LEFT JOIN (SELECT execution_run_id,SUM(total_tokens) total FROM usage_log WHERE execution_run_id IS NOT NULL GROUP BY execution_run_id) l ON l.execution_run_id=r.run_id WHERE r.user_id=?",
                     (row["user_id"],),
                 ).fetchone()[0]
-                remaining = max(0, quota - used - charged)
+                remaining = max(
+                    0, quota - used - charged - enterprise_token_total(conn, row["user_id"])
+                )
                 quota_remaining = (
                     remaining if quota_remaining is None else min(quota_remaining, remaining)
                 )

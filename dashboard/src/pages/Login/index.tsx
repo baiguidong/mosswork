@@ -41,6 +41,7 @@ import ForgotPasswordModal from "./ForgotPasswordModal";
 import { type PublicCaptchaConfig } from "./captchaAdapters";
 import { isCompanyDesktop } from "../../api/desktopRuntime";
 import ClientDownloads from "./ClientDownloads";
+import { enterpriseReturn } from "./enterpriseReturn";
 import styles from "./Login.module.less";
 
 function providerLabel(
@@ -85,6 +86,8 @@ function providerIcon(provider: OauthProviderStatus): ReactNode {
 export default function LoginPage() {
   const { status, error, retry } = useCanonicalAuthMode();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const next = enterpriseReturn(params.get("return_to"));
   if (error) return <BootOfflinePanel onRetry={retry} />;
   if (!status) return <Spin fullscreen />;
   if (status.mode === "canonical")
@@ -92,7 +95,11 @@ export default function LoginPage() {
       <CanonicalMemberLogin
         phoneLoginAvailable={status.phone_login_available}
         passwordLoginAvailable={status.password_login_available === true}
-        onAuthenticated={() => navigate("/", { replace: true })}
+        onAuthenticated={() =>
+          next
+            ? window.location.replace(next)
+            : navigate("/", { replace: true })
+        }
       />
     );
   return <StandaloneLoginPage />;
@@ -125,6 +132,7 @@ export function StandaloneLoginPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const next = enterpriseReturn(searchParams.get("return_to"));
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -240,7 +248,10 @@ export function StandaloneLoginPage() {
       popup = openSsoPopup();
     }
     try {
-      const { authorization_url } = await authApi.startOauth(kind, "/chat");
+      const { authorization_url } = await authApi.startOauth(
+        kind,
+        next || "/chat",
+      );
       if (kind === "oidc") {
         window.location.href = authorization_url;
         return;
@@ -274,7 +285,8 @@ export function StandaloneLoginPage() {
       setAuthToken(res.access_token, remember);
       await applyUserLocale(res.user.locale);
       void refreshServerLabels(res.user.locale);
-      navigate("/chat", { replace: true });
+      if (next) window.location.replace(next);
+      else navigate("/chat", { replace: true });
     } catch (err) {
       message.error(apiErrorMessage(err, t("login.failed"), t));
       resetCaptcha();

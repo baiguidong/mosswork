@@ -24,6 +24,13 @@ _RANGE_WINDOW_RE = re.compile(r"^range:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$"
 DETAIL_EXPORT_LIMIT = 50_000
 
 
+def enterprise_token_total(conn: Any, user_id: int) -> int:
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key=?", (f"enterprise.tokens.{user_id}",)
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
 @dataclass(frozen=True)
 class UsageRow:
     id: int
@@ -495,6 +502,17 @@ class UsageRepo:
             return 0
         return int(row["input_tokens"] or 0)
 
+    def charge_enterprise_tokens(self, user_id: int, tokens: int) -> None:
+        """Managed Agent rows live in the console DB. Count their use against the same user."""
+        if tokens < 0:
+            raise ValueError("negative token usage")
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE "
+                "SET value=CAST(CAST(settings.value AS BIGINT)+CAST(excluded.value AS BIGINT) AS TEXT)",
+                (f"enterprise.tokens.{user_id}", str(tokens)),
+            )
+
     def total_tokens_for_user(self, user_id: int) -> int:
         """Lifetime ``total_tokens`` for one user (all agents and sources)."""
         with self._db.connect() as conn:
@@ -502,4 +520,6 @@ class UsageRepo:
                 "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_log WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
-        return int(row["total"] if row is not None else 0)
+            return int(row["total"] if row is not None else 0) + enterprise_token_total(
+                conn, user_id
+            )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -614,6 +615,12 @@ def build_app(
                 openapi_url=app.openapi_url,
                 title=f"{SERVER_NAME} API",
             )
+
+    if os.environ.get("MOSSWORK_ENTERPRISE_RUNTIME_SECRET"):
+        from importlib import import_module
+
+        # Optional worker adapter shipped by the independently deployed Enterprise console.
+        app.include_router(import_module("moss_enterprise_runtime").endpoints)
 
     if enable_dashboard:
         dashboard_dir = Path(__file__).parent.parent / "dashboard"

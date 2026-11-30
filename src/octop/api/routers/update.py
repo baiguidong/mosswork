@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -147,6 +148,19 @@ async def desktop_update_artifact(
     try:
         config = server.config
         if config is not None and config.desktop_update_source == "local":
+            for platform, template in desktop_release.INSTALLER_FILENAMES.items():
+                if (
+                    version == __version__
+                    and filename == Path(template.format(version=version)).with_suffix(".zip").name
+                ):
+                    installer = desktop_release.installer_path(
+                        config, server.paths.root, version, platform
+                    )
+                    return StreamingResponse(
+                        desktop_release.configured_installer(installer, config.company_url or ""),
+                        media_type="application/zip",
+                        headers={"Cache-Control": "no-store"},
+                    )
             path = await asyncio.to_thread(
                 desktop_release.update_payload, config, server.paths.root, version, filename
             )
