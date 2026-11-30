@@ -47,6 +47,13 @@ if [[ -n "${MOSSWORK_COMPANY_URL:-}" && ! "$MOSSWORK_COMPANY_URL" =~ $company_or
   echo 'MOSSWORK_COMPANY_URL requires an HTTP(S) origin' >&2
   exit 1
 fi
+case "${MOSSWORK_DESKTOP_UPDATE_SOURCE:-local}" in
+  local|cos) ;;
+  *) echo 'MOSSWORK_DESKTOP_UPDATE_SOURCE must be local or cos' >&2; exit 1 ;;
+esac
+case "${MOSSWORK_ENTERPRISE_RELEASE_SOURCE:-}" in
+  *[$'\n\r\"$`\\']*) echo 'Invalid characters in MOSSWORK_ENTERPRISE_RELEASE_SOURCE' >&2; exit 1 ;;
+esac
 
 random_hex() {
   od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]'
@@ -91,6 +98,8 @@ MOSSWORK_IM_IMAGE=moss-server-im:source
 MOSSWORK_MEDIA_HTTP_ORIGINS=
 MOSSWORK_DEFAULT_TIMEZONE=${MOSSWORK_DEFAULT_TIMEZONE:-Asia/Shanghai}
 MOSSWORK_COMPANY_URL=${MOSSWORK_COMPANY_URL:-}
+MOSSWORK_DESKTOP_UPDATE_SOURCE=${MOSSWORK_DESKTOP_UPDATE_SOURCE:-local}
+MOSSWORK_ENTERPRISE_RELEASE_SOURCE="${MOSSWORK_ENTERPRISE_RELEASE_SOURCE:-}"
 EOF
 )
 

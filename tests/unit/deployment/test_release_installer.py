@@ -17,6 +17,7 @@ import pytest
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Installer requires a POSIX shell")
 TAG = "v1.0.1b2"
 DEPLOY = f"moss-server-deploy-{TAG}.tar.gz"
+CLIENT_UPDATES = f"mosswork-client-updates-{TAG}.tar.gz"
 TEMPLATE = Path(__file__).resolve().parents[3] / "scripts/install-moss-server.sh"
 
 
@@ -26,6 +27,12 @@ def installer(tmp_path):
     downloads.mkdir()
     with tarfile.open(downloads / DEPLOY, "w:gz") as bundle:
         data = b'#!/bin/sh\nprintf \'%s\\n\' "$@" > "$INSTALLER_TEST_ROOT/deployed.args"\n'
+        data += (
+            b'if [ -f "${0%/*}/desktop-clients/update.exe" ]; then\n'
+            b'  read -r payload < "${0%/*}/desktop-clients/update.exe"\n'
+            b'  printf \'%s\\n\' "$payload" > "$INSTALLER_TEST_ROOT/deployed.update"\n'
+            b"fi\n"
+        )
         member = tarfile.TarInfo("moss-server/deploy.sh")
         member.size = len(data)
         member.mode = 0o755
@@ -112,6 +119,41 @@ elif name == 'curl':
         return result
 
     return downloads, script, run
+
+
+@pytest.mark.parametrize("mode", ["online", "offline", "missing", "tampered"])
+def test_release_installer_handles_separate_client_update_archive(installer, tmp_path, mode):
+    downloads, _, run = installer
+    updates = downloads / CLIENT_UPDATES
+    data = b"complete client update\n"
+    with tarfile.open(updates, "w:gz") as bundle:
+        member = tarfile.TarInfo("moss-server/desktop-clients/update.exe")
+        member.size = len(data)
+        bundle.addfile(member, io.BytesIO(data))
+    with (downloads / "SHA256SUMS.txt").open("a") as checksums:
+        checksums.write(f"{hashlib.sha256(updates.read_bytes()).hexdigest()}  {updates.name}\n")
+    if mode == "missing":
+        updates.unlink()
+    elif mode == "tampered":
+        updates.write_bytes(b"changed")
+
+    if mode == "online":
+        result = run(no_network=False)
+        requests = [
+            json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()
+        ]
+        urls = [next(arg for arg in args if arg.startswith("https://")) for args in requests]
+        assert sum(url.endswith(f"/{CLIENT_UPDATES}") for url in urls) == 1
+    else:
+        result = run("--offline")
+    if mode in {"missing", "tampered"}:
+        assert result.returncode != 0
+        assert CLIENT_UPDATES in result.stderr
+        assert not (tmp_path / "loaded.txt").exists()
+        assert not (tmp_path / "deployed.args").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "deployed.update").read_bytes() == data
 
 
 @pytest.mark.parametrize("machine", ["x86_64"])

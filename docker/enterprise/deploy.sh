@@ -129,7 +129,14 @@ client_source=$source_dir/desktop-clients
 client_target=$MOSSWORK_DATA_ROOT/desktop-clients
 mkdir -p "$client_target"
 chmod 755 "$client_target"
-for installer in "mosswork-company-windows-amd64-${version#v}.exe" "mosswork-company-macos-arm64-${version#v}.dmg"; do
+client_version=${version#v}
+client_files=("mosswork-company-windows-amd64-$client_version.exe" "mosswork-company-macos-arm64-$client_version.dmg")
+feed="desktop-update-$client_version.json"
+if [ -e "$client_source/$feed" ] || [ -e "$client_target/$feed" ]; then
+  client_files+=("mosswork-company-windows-amd64-$client_version-update.exe"
+    "mosswork-company-macos-arm64-$client_version-update.zip" "$feed")
+fi
+for installer in "${client_files[@]}"; do
   if [ -s "$client_source/$installer" ]; then
     staged=$(mktemp "$client_target/.installer.XXXXXX")
     if ! install -m 644 "$client_source/$installer" "$staged" || ! mv -f "$staged" "$client_target/$installer"; then

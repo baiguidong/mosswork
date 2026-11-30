@@ -28,6 +28,7 @@ No Python, Node or package manager is needed on the deployment host.
   --offline            Use release files from the current directory
   --offline-dir PATH    Use release files from PATH; --local-dir is an alias
                         Put the deployment archive and SHA256SUMS.txt there.
+                        Include the client update archive when listed in SHA256SUMS.txt.
                         The image archive is optional when images are already loaded.
 Initial credentials are stored in <install-dir>/initial-admin.json (mode 0600).
 USAGE
@@ -81,6 +82,7 @@ download_dir="$(mktemp -d)"
 trap 'rm -rf "$download_dir"' EXIT
 asset="moss-server-deploy-${release_tag}.tar.gz"
 images="moss-server-images-${release_tag}-linux-${image_arch}.tar.gz"
+client_updates="mosswork-client-updates-${release_tag}.tar.gz"
 asset_dir=$download_dir
 if [ -n "$offline_dir" ]; then
   asset_dir=$offline_dir
@@ -100,10 +102,13 @@ else
   done
 fi
 
+expected_checksum() {
+  awk -v target="$1" '$2 == target || $2 == "*" target {print $1; exit}' \
+    "$asset_dir/SHA256SUMS.txt"
+}
 verify_checksum() {
-  name=$1
-  expected=$(awk -v target="$name" '$2 == target || $2 == "*" target {print $1; exit}' \
-    "$asset_dir/SHA256SUMS.txt")
+  local name=$1 expected actual
+  expected=$(expected_checksum "$name")
   actual=$(sha256sum "$asset_dir/$name" | cut -d ' ' -f 1)
   if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     echo "Download checksum mismatch: $name" >&2
@@ -111,9 +116,24 @@ verify_checksum() {
   fi
 }
 verify_checksum "$asset"
+if [ -n "$(expected_checksum "$client_updates")" ]; then
+  if [ -z "$offline_dir" ]; then
+    curl --fail --silent --show-error --location --retry 3 "$base/$client_updates" \
+      -o "$download_dir/$client_updates"
+  elif [ ! -f "$asset_dir/$client_updates" ]; then
+    echo "Offline file is missing: $asset_dir/$client_updates" >&2
+    exit 1
+  fi
+fi
+if [ -f "$asset_dir/$client_updates" ]; then
+  verify_checksum "$client_updates"
+fi
 if [ -f "$asset_dir/$images" ]; then
   verify_checksum "$images"
   docker image load --input "$asset_dir/$images"
 fi
 tar -xzf "$asset_dir/$asset" -C "$download_dir"
+if [ -f "$asset_dir/$client_updates" ]; then
+  tar -xzf "$asset_dir/$client_updates" -C "$download_dir"
+fi
 bash "$download_dir/moss-server/deploy.sh" --version "$release_tag" "${arguments[@]+"${arguments[@]}"}"

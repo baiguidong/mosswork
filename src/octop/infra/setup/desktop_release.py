@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import re
 import zipfile
 from collections.abc import Buffer, Iterator
 from pathlib import Path
+from typing import Any
 
 from octop.config import MossworkConfig
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.setup.desktop_update import STABLE, artifact_path, validate_manifest
 
 INSTALLER_FILENAMES = {
     "windows": "mosswork-company-windows-amd64-{version}.exe",
@@ -19,11 +23,48 @@ INSTALLER_FILENAMES = {
 
 def installer_path(config: MossworkConfig, home: Path, version: str, platform: str) -> Path:
     """Locate one published installer from the server's version-matched pair."""
+    return _release_file(config, home, INSTALLER_FILENAMES[platform].format(version=version))
+
+
+def _release_file(config: MossworkConfig, home: Path, filename: str) -> Path:
     source = home / Path(config.enterprise_release_source).expanduser()
-    path = source / INSTALLER_FILENAMES[platform].format(version=version)
+    path = source / filename
     if path.is_symlink() or not path.is_file():
         raise MossworkError.localized(ErrorCode.NOT_FOUND)
     return path
+
+
+def update_payload(config: MossworkConfig, home: Path, version: str, filename: str) -> Path:
+    artifact_path(version, filename)
+    return _release_file(config, home, filename)
+
+
+def update_manifest(config: MossworkConfig, home: Path, version: str) -> dict[str, Any]:
+    if not re.fullmatch(STABLE, version):
+        raise MossworkError.localized(ErrorCode.DESKTOP_UPDATE_NOT_PUBLISHED)
+    try:
+        path = _release_file(config, home, f"desktop-update-{version}.json")
+        with path.open("rb") as source:
+            raw = source.read(64 * 1024 + 1)
+    except (MossworkError, FileNotFoundError) as exc:
+        raise MossworkError.localized(ErrorCode.DESKTOP_UPDATE_NOT_PUBLISHED) from exc
+    if len(raw) > 64 * 1024:
+        raise ValueError("Native update manifest exceeds its size limit")
+    manifest = validate_manifest(json.loads(raw))
+    if manifest["version"] != version:
+        raise ValueError("Native update manifest does not match the server version")
+    for artifact in manifest["artifacts"]:
+        expected = "../" + artifact_path(version, artifact["filename"])
+        if artifact["url"] != expected:
+            raise ValueError("Native update artifact leaves the local release directory")
+        try:
+            path = update_payload(config, home, version, artifact["filename"])
+            size = path.stat().st_size
+            if not 0 < size <= 2 << 30 or size != artifact["size"]:
+                raise ValueError("Native update artifact size does not match the manifest")
+        except (MossworkError, FileNotFoundError) as exc:
+            raise ValueError("Native update artifact is missing") from exc
+    return manifest
 
 
 class _ZipOutput(io.RawIOBase):

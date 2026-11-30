@@ -13,6 +13,7 @@ from octop.api.deps import is_jwt_exempt_path
 from octop.api.middleware.jwt_auth import install as install_jwt
 from octop.api.middleware.setup_lockdown import install as install_lockdown
 from octop.api.routers.update import router
+from octop.config import MossworkConfig
 from octop.infra.errors import MossworkError
 from octop.infra.setup import desktop_update
 
@@ -35,6 +36,16 @@ MANIFEST = {
         }
     ],
 }
+
+
+def update_server(source="cos", home=None):
+    return SimpleNamespace(
+        _started=True,
+        services=None,
+        config=MossworkConfig(desktop_update_source=source, enterprise_release_source="private"),
+        paths=SimpleNamespace(root=home),
+        canonical_configuration=object(),
+    )
 
 
 def mock_distribution(
@@ -67,7 +78,7 @@ async def test_manifest_and_bytes_available_before_login_without_update_permissi
     requests = mock_distribution(monkeypatch, copy.deepcopy(MANIFEST))
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    server = SimpleNamespace(services=None, config=None, canonical_configuration=object())
+    server = app.state.mosswork_server = update_server()
     install_jwt(app, server)
     install_lockdown(app, server)
     schema = app.openapi()
@@ -154,6 +165,7 @@ async def test_manifest_returns_specific_upstream_errors(
     mock_distribution(monkeypatch, None, upstream_status)
     app = FastAPI()
     app.include_router(router, prefix="/api")
+    app.state.mosswork_server = update_server()
 
     @app.exception_handler(MossworkError)
     async def error_response(_: Any, exc: MossworkError) -> JSONResponse:
@@ -185,7 +197,7 @@ async def test_manifest_network_failure_is_diagnostic_without_exposing_connectio
 
     monkeypatch.setattr(desktop_update, "fetch_manifest", fail)
     with pytest.raises(MossworkError) as raised:
-        await desktop_update_manifest()
+        await desktop_update_manifest(update_server())
     exc = raised.value
     assert exc.status == 503
     assert exc.code.value == "DESKTOP_UPDATE_SOURCE_UNAVAILABLE"
@@ -205,7 +217,7 @@ async def test_malformed_manifest_is_reported_as_invalid_not_internal_error(
 
     mock_distribution(monkeypatch, manifest)
     with pytest.raises(MossworkError) as raised:
-        await desktop_update_manifest()
+        await desktop_update_manifest(update_server())
     assert raised.value.status == 502
     assert raised.value.code.value == "DESKTOP_UPDATE_MANIFEST_INVALID"
 
@@ -220,5 +232,52 @@ async def test_incomplete_artifact_is_caught_before_response_serialization(
     del manifest["artifacts"][0]["digest"]
     mock_distribution(monkeypatch, manifest)
     with pytest.raises(MossworkError) as raised:
-        await desktop_update_manifest()
+        await desktop_update_manifest(update_server())
     assert raised.value.code.value == "DESKTOP_UPDATE_MANIFEST_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_private_source_serves_only_local_files(monkeypatch, tmp_path) -> None:
+    import json
+
+    from octop.api.routers import update
+
+    original_client = httpx.AsyncClient
+    requests = mock_distribution(monkeypatch, MANIFEST)
+    monkeypatch.setattr(update, "__version__", VERSION)
+    app = FastAPI()
+    app.state.mosswork_server = update_server("local", tmp_path)
+    app.include_router(router, prefix="/api")
+
+    @app.exception_handler(MossworkError)
+    async def error_response(_: Any, exc: MossworkError) -> JSONResponse:
+        return JSONResponse(exc.to_envelope(), status_code=exc.status)
+
+    directory = tmp_path / "private"
+    directory.mkdir()
+    feed = directory / f"desktop-update-{VERSION}.json"
+    payload = directory / FILENAME
+    content = b"complete executable"
+    async with original_client(
+        transport=httpx.ASGITransport(app=app), base_url="http://company"
+    ) as client:
+        manifest_url = "/api/update/desktop/latest/desktop-update.json"
+        artifact_url = f"/api/update/desktop/releases/v{VERSION}/{FILENAME}"
+        assert (await client.get(manifest_url)).status_code == 404
+        assert (await client.get(artifact_url)).status_code == 404
+
+        feed.write_text(json.dumps(MANIFEST), encoding="utf-8")
+        assert (await client.get(manifest_url)).status_code == 502
+        payload.write_bytes(content)
+        response = await client.get(manifest_url)
+        assert response.status_code == 200
+        assert response.json() == MANIFEST
+        download = await client.get(artifact_url, headers={"Range": "bytes=0-7"})
+        assert download.status_code == 206
+        assert download.content == content[:8]
+
+        foreign = copy.deepcopy(MANIFEST)
+        foreign["artifacts"][0]["url"] = "https://elsewhere.example/update.exe"
+        feed.write_text(json.dumps(foreign), encoding="utf-8")
+        assert (await client.get(manifest_url)).status_code == 502
+    assert not requests

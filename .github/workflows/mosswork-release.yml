@@ -411,7 +411,7 @@ jobs:
           pattern: 'client-*'
           path: ${{ runner.temp }}/clients
           merge-multiple: true
-      - name: Bundle matching desktop installers with the server deployment
+      - name: Assemble the deployment and client update archives
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
@@ -422,14 +422,23 @@ jobs:
             test -s "$RUNNER_TEMP/clients/$installer"
             mv "$RUNNER_TEMP/clients/$installer" "$RUNNER_TEMP/deploy/moss-server/desktop-clients/"
           done
-          tar -czf "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/deploy" moss-server
+          python3 "$RUNNER_TEMP/source/tools/desktop_update_manifest.py" --directory "$RUNNER_TEMP/clients" --tag "$RELEASE_TAG"
+          if [[ -f "$RUNNER_TEMP/clients/desktop-update.json" ]]; then
+            update_dir="$RUNNER_TEMP/client-updates/moss-server/desktop-clients"
+            mkdir -p "$update_dir"
+            ln "$RUNNER_TEMP/clients/desktop-update.json" "$update_dir/desktop-update-${RELEASE_VERSION}.json"
+            ln "$RUNNER_TEMP/clients/"*-update.{exe,zip} "$update_dir/"
+            tar -cf - -C "$RUNNER_TEMP/client-updates" moss-server |
+              gzip -1 > "$RUNNER_TEMP/images/mosswork-client-updates-${RELEASE_TAG}.tar.gz"
+          fi
+          tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
+            gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
       - name: Test offline install from archives and already-loaded images
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/offline"
-          ln -s "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" "$RUNNER_TEMP/offline/"
-          ln -s "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz" "$RUNNER_TEMP/offline/"
+          ln -s "$RUNNER_TEMP/images/"*.tar.gz "$RUNNER_TEMP/offline/"
           cd "$RUNNER_TEMP/offline"
           sha256sum ./*.tar.gz | sed 's|  ./|  |' > SHA256SUMS.txt
           for attempt in 1 2; do
@@ -439,6 +448,13 @@ jobs:
             curl --fail --silent --show-error http://127.0.0.1:18088/api/health/ready
             curl -fsS http://127.0.0.1:18088/api/auth/client-downloads/windows | cmp - "$RUNNER_TEMP/deploy/moss-server/desktop-clients/mosswork-company-windows-amd64-${RELEASE_VERSION}.exe"
             curl -fsS http://127.0.0.1:18088/api/auth/client-downloads/macos | cmp - "$RUNNER_TEMP/deploy/moss-server/desktop-clients/mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"
+            if [[ -f "$RUNNER_TEMP/clients/desktop-update.json" ]]; then
+              curl -fsS http://127.0.0.1:18088/api/update/desktop/latest/desktop-update.json |
+                jq -S . | diff - <(jq -S . "$RUNNER_TEMP/clients/desktop-update.json")
+              for payload in "$RUNNER_TEMP/clients/"*-update.{exe,zip}; do
+                curl -fsS "http://127.0.0.1:18088/api/update/desktop/releases/v${RELEASE_VERSION}/${payload##*/}" | cmp - "$payload"
+              done
+            fi
             if [[ "$attempt" == 1 ]]; then
               sudo cp "$RUNNER_TEMP/moss-server-smoke/initial-admin.json" "$RUNNER_TEMP/initial-admin-before.json"
               rm "moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
@@ -573,6 +589,9 @@ jobs:
           test -s sudograph-worker-build.json
           test -s sudograph-worker-compiler.json
           python3 ../tools/desktop_update_manifest.py --directory . --tag "$RELEASE_TAG"
+          if [[ -f desktop-update.json ]]; then
+            test -s "mosswork-client-updates-${RELEASE_TAG}.tar.gz"
+          fi
           # GitHub limits each Release asset to less than 2 GiB.
           python3 - <<'PY'
           import hashlib
@@ -609,7 +628,7 @@ jobs:
           curl -fsSL https://github.com/sudoprivacy/mosswork/releases/download/${RELEASE_TAG}/install-moss-server.sh | sudo bash
           \`\`\`
 
-          Offline installation: download install-moss-server.sh, moss-server-deploy-${RELEASE_TAG}.tar.gz, the matching Linux image archive and SHA256SUMS.txt into the same directory. Run the following there; curl and GitHub access are not required:
+          Offline installation: download install-moss-server.sh, moss-server-deploy-${RELEASE_TAG}.tar.gz, the matching Linux image archive, the client update archive (when listed in SHA256SUMS.txt), and SHA256SUMS.txt into the same directory. Run the following there; curl and GitHub access are not required:
 
           \`\`\`sh
           sudo bash install-moss-server.sh --offline

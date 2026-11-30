@@ -187,6 +187,28 @@ def test_missing_installer_stops_upgrade_before_service_shutdown(shell_deploymen
     assert not any("stop" in call for call in calls()[before:])
 
 
+def test_stable_update_payloads_are_installed_with_the_feed(shell_deployment, tmp_path):
+    install, run, _ = shell_deployment
+    source = tmp_path / "deployment/desktop-clients"
+    files = [
+        "mosswork-company-windows-amd64-0.0.3-update.exe",
+        "mosswork-company-macos-arm64-0.0.3-update.zip",
+        "desktop-update-0.0.3.json",
+    ]
+    for name in files[1:]:
+        (source / name).write_bytes(name.encode())
+    result = run()
+    assert result.returncode != 0
+    target = install / "data/desktop-clients"
+    assert not (target / files[-1]).exists()
+
+    (source / files[0]).write_bytes(files[0].encode())
+    result = run()
+    assert result.returncode == 0, result.stderr
+    for name in files:
+        assert (target / name).read_bytes() == (source / name).read_bytes()
+
+
 def test_copied_directory_uses_new_project_port_and_data(shell_deployment, tmp_path):
     install, run, calls = shell_deployment
     assert run().returncode == 0

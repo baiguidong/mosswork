@@ -38,7 +38,17 @@ async def fetch_manifest() -> dict[str, Any]:
             data.extend(chunk)
             if len(data) > 64 * 1024:
                 raise ValueError("Native update manifest exceeds its size limit")
-    manifest: dict[str, Any] = json.loads(data)
+    manifest = validate_manifest(json.loads(data))
+    for artifact in manifest["artifacts"]:
+        relative = artifact_path(manifest["version"], artifact["filename"])
+        if urljoin(FEED_URL, artifact["url"]) != RELEASE_ROOT + relative:
+            raise ValueError("Native update artifact leaves the official release directory")
+        # Preserve hashes and sizes; both discovery and downloads use the server.
+        artifact["url"] = "../" + relative
+    return manifest
+
+
+def validate_manifest(manifest: Any) -> dict[str, Any]:
     if (
         not isinstance(manifest, dict)
         or manifest.get("schemaVersion") != 1
@@ -51,14 +61,8 @@ async def fetch_manifest() -> dict[str, Any]:
         or not manifest["artifacts"]
     ):
         raise ValueError("Invalid native update manifest")
-    for artifact in manifest["artifacts"]:
-        if not isinstance(artifact, dict):
-            raise ValueError("Invalid native update artifact")
-        relative = artifact_path(manifest["version"], artifact["filename"])
-        if urljoin(FEED_URL, artifact["url"]) != RELEASE_ROOT + relative:
-            raise ValueError("Native update artifact leaves the official release directory")
-        # Preserve hashes and sizes; both discovery and downloads use the server.
-        artifact["url"] = "../" + relative
+    if any(not isinstance(artifact, dict) for artifact in manifest["artifacts"]):
+        raise ValueError("Invalid native update artifact")
     return manifest
 
 

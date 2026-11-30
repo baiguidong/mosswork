@@ -42,7 +42,7 @@ Local projects stay in the employee working folder; before installing or upgradi
 
 ## Update sources
 
-Native clients request both the manifest and complete payload from the selected company server. The server fetches this repository's official COS stable feed and streams the payload without redirecting clients to COS. The server must reach the official release origin and support `/api/update/desktop/`; reverse proxies must allow long-running complete downloads. Older servers require manual client installation. Downloads stay pinned to the server and immutable release selected during discovery, even after switching servers.
+Native clients request both the manifest and complete payload from the selected company server. Enterprise Compose deployments serve files matching the server version from its local filesystem by default. To use the official stable feed, set `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` and allow the server to reach the COS release origin. Reverse proxies must allow long-running complete downloads. Older servers require manual client installation. Downloads stay pinned to the server and version selected during discovery, even after switching servers.
 
 The installed client version is independent of the server version. Server and Python package upgrades remain administrator-managed: `mosswork update` and server self-update APIs stay disabled. Upstream PyPI packages with the same name and personal-edition installers must not replace the enterprise distribution.
 

@@ -149,9 +149,10 @@ class MossworkConfig:
     login_lockout_seconds: int = 900
     cors_origins: list[str] = field(default_factory=list)
     default_timezone: str = "Asia/Shanghai"
-    # Local directory containing the version-matched enterprise desktop installers.
+    # Local directory containing version-matched desktop release files.
     # Relative paths are resolved below the configured MOSSWORK_HOME.
     enterprise_release_source: str = "desktop-clients"
+    desktop_update_source: str = "cos"
     company_url: str = ""
     enable_dashboard: bool = True
     dashboard_cdn_hosts: list[str] = field(default_factory=list)
@@ -554,6 +555,11 @@ def load_config(path: Path) -> MossworkConfig:
         merged["default_timezone"] = v
     if v := os.environ.get("MOSSWORK_ENTERPRISE_RELEASE_SOURCE"):
         merged["enterprise_release_source"] = v
+    desktop_update_source = os.environ.get("MOSSWORK_DESKTOP_UPDATE_SOURCE") or merged.get(
+        "desktop_update_source", "cos"
+    )
+    if desktop_update_source not in ("local", "cos"):
+        raise ValueError("MOSSWORK_DESKTOP_UPDATE_SOURCE must be local or cos")
     if v := os.environ.get("MOSSWORK_CORS_ORIGINS"):
         merged["cors_origins"] = [s.strip() for s in v.split(",") if s.strip()]
     if v := os.environ.get("MOSSWORK_DASHBOARD_CDN_HOSTS"):
@@ -686,6 +692,7 @@ def load_config(path: Path) -> MossworkConfig:
         default_timezone=str(merged.get("default_timezone") or "Asia/Shanghai"),
         company_url=desktop_company_url(),
         enterprise_release_source=str(merged.get("enterprise_release_source") or "desktop-clients"),
+        desktop_update_source=str(desktop_update_source),
         enable_dashboard=bool(merged["enable_dashboard"]),
         dashboard_cdn_hosts=list(merged.get("dashboard_cdn_hosts") or []),
         enable_api_docs=bool(merged["enable_api_docs"]),

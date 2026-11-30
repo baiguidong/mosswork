@@ -11,9 +11,10 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from octop import __version__
 from octop.api.deps import current_user, get_server, require_permission
 from octop.api.routers.update_store import (
     UpgradeTaskStatus,
@@ -25,7 +26,7 @@ from octop.api.routers.update_store import (
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.server import MossworkServer
-from octop.infra.setup import desktop_update
+from octop.infra.setup import desktop_release, desktop_update
 from octop.infra.setup.self_update import (
     UpgradeResult,
     fetch_pypi_info,
@@ -69,7 +70,7 @@ class DesktopUpdateManifest(BaseModel):
     model_config = ConfigDict(extra="allow")
     schema_version: int = Field(alias="schemaVersion")
     channel: str
-    version: str = Field(description="Client release version, independent of the server version")
+    version: str = Field(description="Client release version advertised by the configured source")
     metadata: dict[str, Any]
     artifacts: list[DesktopUpdateArtifact]
 
@@ -81,9 +82,15 @@ class DesktopUpdateManifest(BaseModel):
     response_class=JSONResponse,
     response_model=DesktopUpdateManifest,
 )
-async def desktop_update_manifest() -> dict[str, Any]:
+async def desktop_update_manifest(server: MossworkServer = Depends(get_server)) -> dict[str, Any]:
     try:
-        manifest = await desktop_update.fetch_manifest()
+        config = server.config
+        if config is not None and config.desktop_update_source == "local":
+            manifest = await asyncio.to_thread(
+                desktop_release.update_manifest, config, server.paths.root, __version__
+            )
+        else:
+            manifest = await desktop_update.fetch_manifest()
         DesktopUpdateManifest.model_validate(manifest)
         return manifest
     except httpx.HTTPStatusError as exc:
@@ -107,6 +114,11 @@ async def desktop_update_manifest() -> dict[str, Any]:
                 else "source_connection_failed"
             },
         ) from exc
+    except OSError as exc:
+        logger.warning("Native update manifest unavailable: %s", exc)
+        raise MossworkError.localized(
+            ErrorCode.DESKTOP_UPDATE_SOURCE_UNAVAILABLE, details={"reason": "source_read_failed"}
+        ) from exc
     except (ValueError, KeyError, TypeError) as exc:
         logger.warning("Native update manifest unavailable: invalid manifest: %s", exc)
         raise MossworkError.localized(
@@ -118,7 +130,7 @@ async def desktop_update_manifest() -> dict[str, Any]:
 @router.get(
     "/desktop/releases/v{version}/{filename}",
     summary="Download a complete native client update",
-    description="Public streaming download from the official immutable release. Does not redirect the client or upgrade the server.",
+    description="Public streaming download from the server's configured desktop release source.",
     response_class=StreamingResponse,
     responses={
         200: {
@@ -129,8 +141,18 @@ async def desktop_update_manifest() -> dict[str, Any]:
         },
     },
 )
-async def desktop_update_artifact(version: str, filename: str) -> StreamingResponse:
+async def desktop_update_artifact(
+    version: str, filename: str, server: MossworkServer = Depends(get_server)
+) -> Response:
     try:
+        config = server.config
+        if config is not None and config.desktop_update_source == "local":
+            path = await asyncio.to_thread(
+                desktop_release.update_payload, config, server.paths.root, version, filename
+            )
+            return FileResponse(
+                path, media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+            )
         client, response = await desktop_update.open_artifact(version, filename)
     except ValueError as exc:
         raise MossworkError.localized(ErrorCode.NOT_FOUND) from exc
