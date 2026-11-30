@@ -14,6 +14,8 @@ import { apiErrorMessage } from "../../utils/apiError";
 import { applyUserLocale } from "../../utils/locale";
 import { notifySsoOpener } from "../../utils/ssoPopup";
 
+import { enterpriseReturn } from "./enterpriseReturn";
+
 const DEFAULT_REDIRECT = "/chat";
 
 /** Return an internal destination, never an absolute or protocol-relative URL. */
@@ -108,7 +110,8 @@ export default function OidcComplete() {
         setAuthToken(res.access_token, remember);
         await applyUserLocale(res.user.locale);
         void refreshServerLabels(res.user.locale);
-        navigate(dest, { replace: true });
+        if (enterpriseReturn(dest)) window.location.replace(dest);
+        else navigate(dest, { replace: true });
       })
       .catch((err) => {
         const text = apiErrorMessage(err, t("login.oidcComplete.failed"), t);
