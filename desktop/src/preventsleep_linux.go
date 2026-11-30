@@ -3,16 +3,16 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/pkg/errors"
 )
 
 func startSleepInhibitor() (func(), error) {
 	conn, err := dbus.SystemBus()
 	if err != nil {
-		return nil, fmt.Errorf("connect to system D-Bus: %w", err)
+		return nil, errors.Wrapf(err, "connect to system D-Bus")
 	}
 	call := conn.Object("org.freedesktop.login1", "/org/freedesktop/login1").Call(
 		"org.freedesktop.login1.Manager.Inhibit",
@@ -24,21 +24,21 @@ func startSleepInhibitor() (func(), error) {
 	)
 	if call.Err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("inhibit sleep through logind: %w", call.Err)
+		return nil, errors.Wrapf(call.Err, "inhibit sleep through logind")
 	}
 	if len(call.Body) != 1 {
 		_ = conn.Close()
-		return nil, fmt.Errorf("inhibit sleep through logind: missing file descriptor")
+		return nil, errors.Errorf("inhibit sleep through logind: missing file descriptor")
 	}
 	fd, ok := call.Body[0].(dbus.UnixFD)
 	if !ok {
 		_ = conn.Close()
-		return nil, fmt.Errorf("inhibit sleep through logind: invalid file descriptor")
+		return nil, errors.Errorf("inhibit sleep through logind: invalid file descriptor")
 	}
 	file := os.NewFile(uintptr(fd), "mosswork-sleep-inhibitor")
 	if file == nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("inhibit sleep through logind: open file descriptor")
+		return nil, errors.Errorf("inhibit sleep through logind: open file descriptor")
 	}
 	return func() {
 		_ = file.Close()

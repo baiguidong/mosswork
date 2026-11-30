@@ -3,13 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
 	"mosswork.desktop/internal/privatebootstrap"
+
+	"github.com/pkg/errors"
 )
 
 type privateBootstrapStatus struct {
@@ -27,12 +28,12 @@ var privateChecksumsSHA256 string
 func verifyPrivatePayload() error {
 	_, err := privateInstaller()
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+	return errors.WithStack(json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"client_version": desktopVersion, "platform": runtime.GOOS,
 		"arch": runtime.GOARCH, "payload_verified": true,
-	})
+	}))
 }
 
 func privateInstaller() (privatebootstrap.Installer, error) {
@@ -41,34 +42,34 @@ func privateInstaller() (privatebootstrap.Installer, error) {
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return privatebootstrap.Installer{}, err
+		return privatebootstrap.Installer{}, errors.WithStack(err)
 	}
 	resolved, err := filepath.EvalSymlinks(executable)
 	if err != nil {
-		return privatebootstrap.Installer{}, err
+		return privatebootstrap.Installer{}, errors.WithStack(err)
 	}
 	bundle := filepath.Join(filepath.Dir(resolved), "../Resources/private-bootstrap")
 	bundle, err = filepath.Abs(bundle)
 	if err != nil {
-		return privatebootstrap.Installer{}, err
+		return privatebootstrap.Installer{}, errors.WithStack(err)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return privatebootstrap.Installer{}, err
+		return privatebootstrap.Installer{}, errors.WithStack(err)
 	}
 	i := privatebootstrap.Installer{
 		Bundle: bundle, Root: filepath.Join(home, ".local/share/sudoprivate/personal-macos"), Verifier: resolved,
 		Platform:       map[string]string{"arm64": "macos-arm64", "amd64": "macos-x64"}[runtime.GOARCH],
 		ManifestSHA256: privateManifestSHA256, ChecksumsSHA256: privateChecksumsSHA256,
 	}
-	return i, i.VerifyBundle(i.Platform)
+	return i, errors.WithStack(i.VerifyBundle(i.Platform))
 }
 
 // The main login page offers Cloud sign-in when its deployment component is
 // installed. This is a capability of the company client, not another app mode.
 func (a *App) GetBootstrapStatus(ctx context.Context) (privateBootstrapStatus, error) {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return privateBootstrapStatus{}, err
+		return privateBootstrapStatus{}, errors.WithStack(err)
 	}
 	i, err := privateInstaller()
 	if err != nil {
@@ -79,7 +80,7 @@ func (a *App) GetBootstrapStatus(ctx context.Context) (privateBootstrapStatus, e
 
 func (a *App) SendCloudLoginCode(ctx context.Context, phone string) (int, error) {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if _, err := privateInstaller(); err != nil {
 		return 0, errors.New("This installer does not contain the Private environment")
@@ -91,7 +92,7 @@ func (a *App) SendCloudLoginCode(ctx context.Context, phone string) (int, error)
 	client := privatebootstrap.NewClient()
 	available, err := client.PhoneLoginAvailable(ctx)
 	if err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if !available {
 		return 0, errors.New("Phone login is not currently available")
@@ -101,7 +102,7 @@ func (a *App) SendCloudLoginCode(ctx context.Context, phone string) (int, error)
 
 func (a *App) LoginCloud(ctx context.Context, phone, code string) error {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if !a.loginBusy.CompareAndSwap(false, true) {
 		return errors.New("Login is already in progress")
@@ -114,17 +115,17 @@ func (a *App) LoginCloud(ctx context.Context, phone, code string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if _, err = privatebootstrap.NewClient().LoginAndConfigure(ctx, phone, code, i.Configure); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if err = i.Prepare(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return i.Open()
+	return errors.WithStack(i.Open())
 }
 
 func (a *App) OpenBootstrapAssistant(ctx context.Context) error {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if !a.loginBusy.CompareAndSwap(false, true) {
 		return errors.New("Login is already in progress")
@@ -132,7 +133,7 @@ func (a *App) OpenBootstrapAssistant(ctx context.Context) error {
 	defer a.loginBusy.Store(false)
 	i, err := privateInstaller()
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return i.Open()
+	return errors.WithStack(i.Open())
 }

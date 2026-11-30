@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 	"mosswork/communication/internal/httpx"
 )
 
@@ -32,19 +33,19 @@ func (s *Service) saveDirectorySettings(w http.ResponseWriter, r *http.Request) 
 	e := s.tx(r, func(tx pgx.Tx) error {
 		var before directorySettings
 		if e := tx.QueryRow(r.Context(), `SELECT COALESCE((SELECT value->>'name' FROM kv_settings WHERE key='directory'),'')`).Scan(&before.Name); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		body, e := json.Marshal(value)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = tx.Exec(r.Context(), `INSERT INTO kv_settings(key,value)VALUES('directory',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()`, body); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = audit(r.Context(), tx, r, "directory.settings", "directory", before, value); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
-		return directoryChanged(r.Context(), tx)
+		return errors.WithStack(directoryChanged(r.Context(), tx))
 	})
 	result(w, r, value, e)
 }

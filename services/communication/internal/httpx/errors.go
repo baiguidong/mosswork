@@ -3,10 +3,11 @@
 package httpx
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 // Error is the internal error type mapped to the public error envelope.

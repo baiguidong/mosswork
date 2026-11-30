@@ -107,10 +107,10 @@ class CommunicationBridge:
             if not isinstance(value.get("revision"), int) or value["revision"] < 0:
                 raise ValueError("invalid organization revision")
             return dict(value)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise MossworkError(
                 ErrorCode.INTERNAL_ERROR, "organization unavailable", status=503
-            ) from None
+            ) from exc
 
     async def resource_memberships(
         self, actor_id: int, user_ids: list[int]
@@ -154,10 +154,10 @@ class CommunicationBridge:
                         raise ValueError("invalid organization projection")
                     seen.add(mid)
                     result[mapped[mid]] = dict(value)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise MossworkError(
                 ErrorCode.INTERNAL_ERROR, "organization unavailable", status=503
-            ) from None
+            ) from exc
         return result
 
     async def organization_request(
@@ -206,10 +206,10 @@ class CommunicationBridge:
             )
             response.raise_for_status()
             return dict(response.json()["data"])
-        except (httpx.HTTPError, ValueError, KeyError):
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
             raise MossworkError(
                 ErrorCode.INTERNAL_ERROR, "organization unavailable", status=503
-            ) from None
+            ) from exc
 
     def credential(
         self,
@@ -279,11 +279,11 @@ class CommunicationBridge:
             data = response.json().get("data", {})
             if int(data.get("version", 0)) < version:
                 raise ValueError("identity revision was not acknowledged")
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as exc:
             await asyncio.to_thread(self.repo.failed, user_id, version, int(row["attempts"]))
             raise MossworkError(
                 ErrorCode.INTERNAL_ERROR, "communication identity unavailable", status=503
-            ) from None
+            ) from exc
         await asyncio.to_thread(self.repo.acknowledge, user_id, version)
 
     async def _deliver_loop(self) -> None:
@@ -300,7 +300,10 @@ class CommunicationBridge:
                                 extra={"user_id": row["user_id"]},
                             )
             except psycopg.Error:
-                logger.warning("communication control-plane unavailable; reconciliation will retry")
+                logger.warning(
+                    "communication control-plane unavailable; reconciliation will retry",
+                    exc_info=True,
+                )
             await asyncio.sleep(1)
 
     async def authorize(
@@ -373,10 +376,10 @@ class CommunicationBridge:
         )
         try:
             return await self._http.send(request, stream=True)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             raise MossworkError(
                 ErrorCode.INTERNAL_ERROR, "communication upstream unavailable", status=503
-            ) from None
+            ) from exc
 
     async def issue_ticket(
         self, user_id: int, session: str, session_expires: int

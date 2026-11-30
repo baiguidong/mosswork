@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 	"mosswork/communication/internal/httpx"
 	"mosswork/communication/internal/idgen"
 )
@@ -53,9 +54,9 @@ func (s *Service) createJobTitle(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `INSERT INTO job_titles(id,name) VALUES($1,$2)
             ON CONFLICT (lower(name)) DO UPDATE SET name=job_titles.name
             RETURNING id,name,builtin`, idgen.New("job"), body.Name).Scan(&item.ID, &item.Name, &item.Builtin); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
-		return audit(r.Context(), tx, r, "job_title.create", item.ID, nil, item)
+		return errors.WithStack(audit(r.Context(), tx, r, "job_title.create", item.ID, nil, item))
 	})
 	result(w, r, item, err)
 }
@@ -71,24 +72,24 @@ func (s *Service) assignJobTitle(w http.ResponseWriter, r *http.Request) {
 	err := s.tx(r, func(tx pgx.Tx) error {
 		var before *string
 		if err := tx.QueryRow(r.Context(), `SELECT job_title_id FROM users WHERE id=$1 AND status<>'deleted' FOR UPDATE`, user).Scan(&before); err != nil {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		if body.ID != nil {
 			var exists bool
 			if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM job_titles WHERE id=$1)`, *body.ID).Scan(&exists); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if !exists {
-				return httpx.ErrInvalidRequest
+				return errors.WithStack(httpx.ErrInvalidRequest)
 			}
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE users SET job_title_id=$2,updated_at=now() WHERE id=$1`, user, body.ID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if err := audit(r.Context(), tx, r, "member.position", user, before, body.ID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
-		return directoryChanged(r.Context(), tx)
+		return errors.WithStack(directoryChanged(r.Context(), tx))
 	})
 	result(w, r, map[string]bool{"updated": true}, err)
 }

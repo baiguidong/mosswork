@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 type threadDirectoryEntry struct {
@@ -47,13 +48,13 @@ func (a *App) threadWorkspace(nonce, base string, raw json.RawMessage) (any, err
 	identity, _, err := a.company.RuntimeIdentity()
 	a.companyMu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/agents/"+p.Agent+"/threads/"+p.Thread+"/workspace", nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -85,7 +86,7 @@ func (a *App) threadWorkspace(nonce, base string, raw json.RawMessage) (any, err
 	}
 	listing, target, isDir, err := browseThreadDirectory(parent, binding.Root, p.Path, p.Reveal)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -113,60 +114,60 @@ func (a *App) threadWorkspace(nonce, base string, raw json.RawMessage) (any, err
 		return nil, errors.New("当前系统不支持打开文件位置")
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
-	return nil, cmd.Process.Release()
+	return nil, errors.WithStack(cmd.Process.Release())
 }
 
 func browseThreadDirectory(workspace, project, path string, reveal bool) (threadDirectoryListing, string, bool, error) {
 	result := threadDirectoryListing{}
 	invalid := errors.New("会话目录或文件不可用")
 	if !filepath.IsLocal(project) || filepath.Base(project) != project || strings.ContainsAny(project, "/\\:") || project == "." {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	if path == "" {
 		path = "."
 	}
 	if !fs.ValidPath(path) || strings.ContainsAny(path, "\\:") {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	relative, err := filepath.Localize(path)
 	if err != nil {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	grant, err := os.OpenRoot(workspace)
 	if err != nil {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	defer grant.Close()
 	info, err := grant.Lstat(project)
 	if err != nil || !info.IsDir() {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	root, err := grant.OpenRoot(project)
 	if err != nil {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	defer root.Close()
 	actual, err := root.Stat(".")
 	if err != nil || !os.SameFile(info, actual) {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	target := filepath.Join(workspace, project, relative)
 	canonical, err := filepath.EvalSymlinks(target)
 	if err != nil || canonical != target {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	info, err = root.Lstat(relative)
 	if err != nil || (!info.IsDir() && !(reveal && info.Mode().IsRegular())) {
-		return result, "", false, invalid
+		return result, "", false, errors.WithStack(invalid)
 	}
 	result.Root = filepath.Join(workspace, project)
 	result.Entries = []threadDirectoryEntry{}
 	if !reveal {
 		entries, err := fs.ReadDir(root.FS(), path)
 		if err != nil {
-			return result, "", false, invalid
+			return result, "", false, errors.WithStack(invalid)
 		}
 		for _, entry := range entries {
 			if entry.IsDir() || entry.Type().IsRegular() {

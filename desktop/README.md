@@ -79,6 +79,8 @@ so the `.exe` is an installer rather than a portable single-file binary.
 
 Build the bundled employee login assets with `node desktop/login/build.mjs` and the complete dashboard with `python3 desktop/build-dashboard.py` from
 the repository root before a direct Go build. `package-company.py` does both automatically.
+Dashboard production builds need a 4 GiB Node heap. The dashboard build script sets
+this budget by default; an explicit `NODE_OPTIONS` overrides it.
 
 ### Employee workspace
 

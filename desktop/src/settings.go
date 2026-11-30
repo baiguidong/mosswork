@@ -2,11 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+
+	"github.com/pkg/errors"
 )
 
 type Locale string
@@ -112,7 +113,7 @@ func (st *settingsStore) save(next Settings) error {
 	next.ConnectionMode, next.CompanyURL = st.cur.ConnectionMode, st.cur.CompanyURL
 	next.CompanyRemember = st.cur.CompanyRemember
 	next.CompanyAccountLogin = st.cur.CompanyAccountLogin
-	return st.saveLocked(next)
+	return errors.WithStack(st.saveLocked(next))
 }
 
 func (st *settingsStore) saveLocale(locale Locale) error {
@@ -120,7 +121,7 @@ func (st *settingsStore) saveLocale(locale Locale) error {
 	defer st.mu.Unlock()
 	next := st.cur
 	next.Locale = locale
-	return st.saveLocked(next)
+	return errors.WithStack(st.saveLocked(next))
 }
 
 func (st *settingsStore) saveConnection(mode, base string) error {
@@ -132,7 +133,7 @@ func (st *settingsStore) saveConnection(mode, base string) error {
 		next.CompanyAccountLogin = false
 	}
 	next.ConnectionMode, next.CompanyURL = mode, base
-	return st.saveLocked(next)
+	return errors.WithStack(st.saveLocked(next))
 }
 
 func (st *settingsStore) saveCompanyLogin(base string, remember, account bool) error {
@@ -144,7 +145,7 @@ func (st *settingsStore) saveCompanyLogin(base string, remember, account bool) e
 	}
 	next.CompanyRemember = remember
 	next.CompanyAccountLogin = remember && account
-	return st.saveLocked(next)
+	return errors.WithStack(st.saveLocked(next))
 }
 
 func (st *settingsStore) saveLocked(next Settings) error {
@@ -152,14 +153,14 @@ func (st *settingsStore) saveLocked(next Settings) error {
 		next.Port = 8088
 	}
 	if err := os.MkdirAll(mossworkHome(), 0o755); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if err := os.WriteFile(settingsPath(), data, 0o644); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	st.cur = next
 	return nil

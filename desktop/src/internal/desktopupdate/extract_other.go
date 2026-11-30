@@ -4,7 +4,8 @@ package desktopupdate
 
 import (
 	"context"
-	"errors"
+
+	"github.com/pkg/errors"
 )
 
 func extractWindowsUpdate(context.Context, string, string) error {

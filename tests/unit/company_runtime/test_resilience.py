@@ -418,7 +418,11 @@ async def test_unknown_model_failure_retries_without_replaying_tools(company, tm
         assert events[-1]["status"] == "completed", events[-1]
         assert calls == 3
         assert "RuntimeError" in caplog.text
-        assert "private provider failure" not in caplog.text
+        assert "private provider failure" in caplog.text
+        assert "Traceback" in caplog.text
+        assert all(
+            "private provider failure" not in json.dumps(event, default=str) for event in events
+        )
     finally:
         await runtime.close()
 

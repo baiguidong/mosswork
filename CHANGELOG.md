@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Let administrators inspect local server and browser error stacks from Advanced Settings without configuring telemetry.
+
+### Fixed
+
+- Preserve Python exception chains and Go error stacks in private diagnostics while keeping public error codes unchanged.
+- Apply staged model stream timeouts so inner failures remain visible before client deadlines expire.
+
 ## [0.0.13] - 2026-11-30
 
 ### Added

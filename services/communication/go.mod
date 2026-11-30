@@ -5,6 +5,7 @@ go 1.27.2
 require (
 	github.com/coder/websocket v1.8.12
 	github.com/jackc/pgx/v5 v5.7.1
+	github.com/pkg/errors v0.9.1
 	golang.org/x/crypto v0.36.0
 )
 

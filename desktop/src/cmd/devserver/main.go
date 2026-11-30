@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/pkg/errors"
 	"log"
 	"net/http"
 	"os"
@@ -17,5 +18,5 @@ func main() {
 		Handler: http.FileServer(http.Dir("assets")),
 	}
 	log.Printf("serving shell assets on http://%s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	log.Fatalf("%+v", errors.WithStack(server.ListenAndServe()))
 }

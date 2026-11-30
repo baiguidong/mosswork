@@ -6,14 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 const CloudOrigin = "https://agent.sudoprivacy.com"
@@ -80,7 +80,7 @@ func (c *Client) request(ctx context.Context, path string, body any, token strin
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Cloud request was not accepted (HTTP %d)", response.StatusCode)
+		return errors.Errorf("Cloud request was not accepted (HTTP %d)", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
 	if err != nil || len(data) > maxResponse || json.Unmarshal(data, out) != nil {
@@ -98,7 +98,7 @@ func (c *Client) PhoneLoginAvailable(ctx context.Context) (bool, error) {
 		} `json:"data"`
 	}
 	if err := c.request(ctx, "/api/v1/system-config", nil, "", &result); err != nil {
-		return false, err
+		return false, errors.WithStack(err)
 	}
 	if !result.Success {
 		return false, errors.New("Cloud login configuration is unavailable")
@@ -124,7 +124,7 @@ func (c *Client) SendCode(ctx context.Context, phone string) (int, error) {
 		NextSendIn int  `json:"next_send_in"`
 	}
 	if err := c.request(ctx, "/api/v1/auth/send-code", map[string]string{"phone": phone}, "", &result); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if !result.Success || result.NextSendIn < 0 {
 		return 0, errors.New("Code delivery was not confirmed; do not resend automatically")
@@ -151,7 +151,7 @@ func (c *Client) LoginAndConfigure(ctx context.Context, phone, code string, conf
 		} `json:"data"`
 	}
 	if err := c.request(ctx, "/api/v1/auth/login", map[string]string{"phone": phone, "code": code}, "", &login); err != nil {
-		return identity, err
+		return identity, errors.WithStack(err)
 	}
 	identity = Identity{login.Data.User.ID, login.Data.User.OrgID}
 	if !login.Success || login.Data.AccessToken == "" || strings.ContainsAny(login.Data.AccessToken, "\r\n") || !identityPattern.MatchString(identity.MemberID) || !identityPattern.MatchString(identity.OrganizationID) {
@@ -159,7 +159,7 @@ func (c *Client) LoginAndConfigure(ctx context.Context, phone, code string, conf
 	}
 	var projection map[string]json.RawMessage
 	if err := c.request(ctx, "/api/v1/client/local-runtime", nil, login.Data.AccessToken, &projection); err != nil {
-		return Identity{}, err
+		return Identity{}, errors.WithStack(err)
 	}
 	// Pass only the maintained model projection, never extra human-session fields.
 	selected := make(map[string]json.RawMessage)
@@ -190,10 +190,10 @@ func (c *Client) LoginAndConfigure(ctx context.Context, phone, code string, conf
 		return Identity{}, errors.New("Cloud returned an invalid model projection")
 	}
 	if err := ctx.Err(); err != nil {
-		return Identity{}, err
+		return Identity{}, errors.WithStack(err)
 	}
 	if err := configure(ctx, identity, data); err != nil {
-		return Identity{}, err
+		return Identity{}, errors.WithStack(err)
 	}
 	return identity, nil
 }

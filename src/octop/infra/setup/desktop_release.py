@@ -77,8 +77,8 @@ def update_manifest(config: MossworkConfig, home: Path, version: str) -> dict[st
         }
     try:
         path = _release_file(config, home, f"desktop-update-{version}.json")
-        with path.open("rb") as source:
-            raw = source.read(64 * 1024 + 1)
+        with path.open("rb") as manifest_file:
+            raw = manifest_file.read(64 * 1024 + 1)
     except (MossworkError, FileNotFoundError) as exc:
         raise MossworkError.localized(ErrorCode.DESKTOP_UPDATE_NOT_PUBLISHED) from exc
     if len(raw) > 64 * 1024:

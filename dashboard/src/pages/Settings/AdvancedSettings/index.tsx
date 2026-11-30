@@ -1,3 +1,4 @@
+import ErrorDiagnostics from "./ErrorDiagnostics";
 import { useTranslation } from "react-i18next";
 import { Navigate, useSearchParams } from "react-router-dom";
 import {
@@ -76,7 +77,12 @@ export default function AdvancedSettingsPage() {
       case "env-vars":
         return <EnvironmentsPage />;
       case "observability":
-        return <ObservabilitySettingsPanel />;
+        return (
+          <>
+            <ErrorDiagnostics />
+            <ObservabilitySettingsPanel />
+          </>
+        );
       case "backup":
         return <BackupRestorePanel />;
       case "https":

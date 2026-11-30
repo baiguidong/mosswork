@@ -58,9 +58,11 @@ from octop.infra.company_runtime.model_context import company_model_profile
 from octop.infra.company_runtime.model_retry import EmittingModelRetryMiddleware
 from octop.infra.company_runtime.steer import CompanySteering
 from octop.infra.company_runtime.ui_stream import project_ui_chunk
+from octop.infra.error_diagnostics import install_error_diagnostics, log_exception
 from octop.infra.gateway.process.message_keys import INBOUND_ATTACHMENTS_KEY
 from octop.infra.history.recorder import StreamHistoryTracker
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.log_redaction import DiagnosticFormatter
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 logger = logging.getLogger(__name__)
@@ -93,7 +95,8 @@ def _attach_octop_file_logging(log_dir: Path) -> None:
     )
     handler.name = name
     handler.setLevel(logging.WARNING)
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.setFormatter(DiagnosticFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    install_error_diagnostics()
     octop_logger.addHandler(handler)
     octop_logger.setLevel(logging.WARNING)
 
@@ -112,6 +115,7 @@ async def _load_connector_tools(
             task_id,
             type(exc).__name__,
             getattr(exc, "status", ""),
+            exc_info=True,
         )
         return []
     return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
@@ -584,6 +588,7 @@ class EnterpriseRuntime:
         watcher = None
         history = None
         status, error, artifacts = "completed", "", []
+        diagnostic_id = ""
         error_code = ""
         error_stage = ""
         error_retryable = False
@@ -1246,6 +1251,7 @@ class EnterpriseRuntime:
         except asyncio.CancelledError:
             status = "cancelled"
         except Exception as exc:
+            diagnostic_id = log_exception(logger, f"Company task failed task={task_id}", exc)
             status, error = "failed", str(exc)
             if isinstance(exc, LocalArtifactError):
                 error_code = exc.code
@@ -1346,7 +1352,10 @@ class EnterpriseRuntime:
                         await getattr(resource, method)()
                     except Exception:
                         logger.warning(
-                            "Company runtime cleanup failed task=%s method=%s", task_id, method
+                            "Company runtime cleanup failed task=%s method=%s",
+                            task_id,
+                            method,
+                            exc_info=True,
                         )
                         # Do not claim that local effects have stopped when cleanup failed.
                         status = "unknown"
@@ -1360,7 +1369,9 @@ class EnterpriseRuntime:
                     await self.flush_events(task, directory)
                     await client.request(f"tasks/{task_id}/status", {"status": status})
             except Exception as exc:
-                logger.warning("Company runtime final synchronization pending task=%s", task_id)
+                logger.warning(
+                    "Company runtime final synchronization pending task=%s", task_id, exc_info=True
+                )
                 if isinstance(exc, OSError) and not error:
                     error = error_code = "checkpoint_sync_pending"
                     error_stage, error_action = "checkpoint_sync", "check_task_status"
@@ -1375,7 +1386,9 @@ class EnterpriseRuntime:
                     if not error:
                         error = error_code = "checkpoint_sync_pending"
                         error_stage, error_action = "checkpoint_sync", "check_task_status"
-                    logger.warning("Company runtime final receipt write failed task=%s", task_id)
+                    logger.warning(
+                        "Company runtime final receipt write failed task=%s", task_id, exc_info=True
+                    )
                 finally:
                     # No cleanup or disk failure may retain a finished worker slot.
                     self.work.pop(thread, None)
@@ -1392,6 +1405,7 @@ class EnterpriseRuntime:
                             **({"retryable": error_retryable} if error_code else {}),
                             **({"action": error_action} if error_action else {}),
                             "artifacts": artifacts,
+                            **({"diagnostic_id": diagnostic_id} if diagnostic_id else {}),
                         }
                     )
                     if task["sync_state"] == "pending":

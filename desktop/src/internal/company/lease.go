@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pkg/errors"
 )
 
 func statusFromReady(identity ready) Status {
@@ -86,7 +86,7 @@ func (c *Client) resumeLease(ctx context.Context, base string, handshake hello) 
 	}
 	handshake.Credential = current
 	next, identity, err := c.connect(ctx, base, handshake)
-	return next, identity, current, err
+	return next, identity, current, errors.WithStack(err)
 }
 
 func (c *Client) Renew(ctx context.Context, base, ticket string) error {
@@ -110,7 +110,7 @@ func (c *Client) Renew(ctx context.Context, base, ticket string) error {
 	candidate, handshake := c.pendingLease, c.deviceHello
 	if status.State == "online" && conn != nil && status.ExpiresAt > time.Now().Unix() {
 		c.mu.Unlock()
-		return writeResult(ctx, conn, &c.writeMu, map[string]any{"type": "renew", "ticket": ticket, "candidate": leaseDigest(candidate)})
+		return errors.WithStack(writeResult(ctx, conn, &c.writeMu, map[string]any{"type": "renew", "ticket": ticket, "candidate": leaseDigest(candidate)}))
 	}
 	if status.State != "disconnected" || c.cancel != nil || status.ExpiresAt > time.Now().Unix() {
 		c.mu.Unlock()
@@ -138,7 +138,7 @@ func (c *Client) Renew(ctx context.Context, base, ticket string) error {
 		next, identity, err = c.connect(ctx, base, handshake)
 	}
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	c.mu.Lock()
 	if c.status != status || c.credential != proof || !identity.LeaseSupported || identity.DeviceID != status.DeviceID || identity.OwnerUserID != status.OwnerUserID {

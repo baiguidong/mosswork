@@ -31,6 +31,7 @@ from octop.infra.db.repos.thread_messages import ThreadMessageInput
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.resource_policy import assert_token_quota_available
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.stream_timeout import bounded_stream
 
 
 def denied(reason: str, status: int = 409) -> MossworkError:
@@ -632,7 +633,12 @@ class CompanyRuntimeService:
             )
         try:
             next_check = 0.0
-            async for chunk in model.astream(messages_from_dict(body["messages"])):
+            async for chunk in bounded_stream(
+                model.astream(messages_from_dict(body["messages"])),
+                stage="model.provider",
+                first=90,
+                idle=90,
+            ):
                 if shared is not None and time.monotonic() >= next_check:
                     assert execution is not None
                     await execution.io.run(execution.repo.check, *fence)

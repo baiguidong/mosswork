@@ -5,12 +5,12 @@ package syncsrv
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/deps"
@@ -47,23 +47,23 @@ func (s *Service) parseCursor(r *http.Request, user string) (int64, error) {
 	}
 	p, ok := s.D.Cursor.Decode(c)
 	if !ok {
-		return 0, httpx.ErrInvalidRequest.WithMessage("游标无效")
+		return 0, errors.WithStack(httpx.ErrInvalidRequest.WithMessage("游标无效"))
 	}
 	u, _ := p["u"].(string)
 	if u != user {
-		return 0, httpx.ErrInvalidRequest.WithMessage("游标不属于当前用户")
+		return 0, errors.WithStack(httpx.ErrInvalidRequest.WithMessage("游标不属于当前用户"))
 	}
 	if encoded, ok := p["s"].(string); ok {
 		seq, err := strconv.ParseInt(encoded, 10, 64)
 		if err != nil || seq < 0 {
-			return 0, httpx.ErrInvalidRequest.WithMessage("游标位置无效")
+			return 0, errors.WithStack(httpx.ErrInvalidRequest.WithMessage("游标位置无效"))
 		}
 		return seq, nil
 	}
 	// Accept old small numeric cursors, but do not silently round large ones.
 	f, ok := p["s"].(float64)
 	if !ok || f < 0 || f > 9007199254740991 || f != float64(int64(f)) {
-		return 0, httpx.ErrCursorExpired.WithMessage("旧游标无法精确恢复，请获取快照")
+		return 0, errors.WithStack(httpx.ErrCursorExpired.WithMessage("旧游标无法精确恢复，请获取快照"))
 	}
 	return int64(f), nil
 }
@@ -180,12 +180,12 @@ func (s *Service) handleSnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			head = 0
 		} else if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO sync_snapshots(id, user_id, until_seq, expires_at, chunk_count)
 			VALUES($1,$2,$3, now() + make_interval(secs => $4::int), 0)`,
 			sid, a.UserID, head, int32(s.D.Cfg.SnapshotTTL.Seconds())); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		// Snapshots are MATERIALISED FROM CURRENT BUSINESS STATE (never by
 		// replaying the event log, which retention may have purged). Each
@@ -202,7 +202,7 @@ func (s *Service) handleSnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		var evs []ev
 		entries, err := snapshotEntries(r.Context(), tx, a.UserID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		for _, entry := range entries {
 			evs = append(evs, ev{Seq: seqStr, Type: entry.Type, ObjectID: entry.ID, Version: "0", Payload: entry.Payload})
@@ -216,7 +216,7 @@ func (s *Service) handleSnapshotCreate(w http.ResponseWriter, r *http.Request) {
 			raw, _ := json.Marshal(part)
 			if _, err := tx.Exec(r.Context(), `INSERT INTO snapshot_chunks(snapshot_id, chunk_index, payload) VALUES($1,$2,$3)`,
 				sid, chunks, string(raw)); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			chunks++
 			evs = func() []ev {
@@ -231,7 +231,7 @@ func (s *Service) handleSnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = tx.Exec(r.Context(), `UPDATE sync_snapshots SET chunk_count=$2 WHERE id=$1`, sid, chunks)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		return nil
 	})
@@ -306,7 +306,7 @@ func NewPurgeJob(d *deps.Deps) jobs.Handler {
 		var until time.Time
 		if err := d.Store.Pool.QueryRow(ctx, `SELECT now() - make_interval(secs => $1::int)`,
 			int32(d.Cfg.SyncRetention.Seconds())).Scan(&until); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		const batchSize = 1000
 		for {
@@ -322,14 +322,14 @@ func NewPurgeJob(d *deps.Deps) jobs.Handler {
 				RETURNING user_id
 			) SELECT count(*) FROM deleted`, until, batchSize).Scan(&deleted)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if deleted < batchSize {
 				break
 			}
 		}
 		if _, err := d.Store.Pool.Exec(ctx, `DELETE FROM sync_snapshots WHERE expires_at < now()`); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		return nil
 	}

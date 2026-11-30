@@ -8,6 +8,8 @@ Welcome to issues, documentation improvements and code. mosswork is independentl
 
 You need Python 3.12+ and uv. Day-to-day development and Docker builds use Node.js 20 (see `mise.toml`); the portable desktop rebuild script currently uses Node.js 24. The Go version for the communication service is in `services/communication/go.mod`; desktop build tools are described in `desktop/README.md`.
 
+Production dashboard builds include source maps for F12 error diagnostics. The Node heap limit is 4 GiB; build hosts also need memory for the operating system and other processes. When invoking npm builds directly, set `NODE_OPTIONS=--max-old-space-size=4096`.
+
 ```sh
 uv sync --locked
 npm --prefix dashboard ci

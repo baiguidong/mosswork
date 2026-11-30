@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/pkg/errors"
 )
 
 // Installer invokes Stack's owned entry, never reimplements Node lifecycle.
@@ -24,11 +25,11 @@ type Installer struct {
 
 func (i Installer) VerifyBundle(platform string) error {
 	if _, err := i.environment(); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	base, err := filepath.EvalSymlinks(i.Bundle)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	// The desktop build supplies these pins independently of the mutable payload.
 	// Whole-application authenticity still belongs to platform code signing.
@@ -38,7 +39,7 @@ func (i Installer) VerifyBundle(platform string) error {
 	metadata := map[string]string{"native-bundle.json": i.ManifestSHA256, "SHA256SUMS": i.ChecksumsSHA256}
 	for name, expected := range metadata {
 		if err := verifyMember(filepath.Join(base, name), expected); err != nil {
-			return fmt.Errorf("Private payload %s: %w", name, err)
+			return errors.Wrapf(err, "Private payload %s", name)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(base, "native-bundle.json"))
@@ -76,16 +77,16 @@ func (i Installer) VerifyBundle(platform string) error {
 			return errors.New("Private payload is redirected")
 		}
 		if err := verifyMember(path, expected); err != nil {
-			return fmt.Errorf("Private payload %s: %w", name, err)
+			return errors.Wrapf(err, "Private payload %s", name)
 		}
 	}
 	return filepath.WalkDir(base, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return errors.WithStack(walkErr)
 		}
 		relative, err := filepath.Rel(base, path)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		name := filepath.ToSlash(relative)
 		if entry.IsDir() && directories[name] {
@@ -105,12 +106,12 @@ func verifyMember(path, expected string) error {
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer file.Close()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if fmt.Sprintf("%x", hash.Sum(nil)) != expected {
 		return errors.New("checksum differs from the desktop build")
@@ -141,11 +142,11 @@ func (i Installer) environment() ([]string, error) {
 
 func (i Installer) command(ctx context.Context, arguments ...string) (*exec.Cmd, error) {
 	if err := i.VerifyBundle(i.Platform); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	env, err := i.environment()
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{filepath.Join(i.Bundle, "Start.command")}, arguments...)...)
 	cmd.Dir = i.Bundle
@@ -156,7 +157,7 @@ func (i Installer) command(ctx context.Context, arguments ...string) (*exec.Cmd,
 func (i Installer) Configure(ctx context.Context, who Identity, projection []byte) error {
 	cmd, err := i.command(ctx, "configure-cloud", "--cloud-user", who.MemberID, "--cloud-organization", who.OrganizationID)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	cmd.Stdin = bytes.NewReader(projection)
 	// Stack's output contains status only; suppress it here because this is a
@@ -172,7 +173,7 @@ func (i Installer) Configure(ctx context.Context, who Identity, projection []byt
 func (i Installer) Prepare(ctx context.Context) error {
 	cmd, err := i.command(ctx, "prepare")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
@@ -205,7 +206,7 @@ func (i Installer) Open() error {
 		return errors.New("Sign in before opening the bootstrap Agent")
 	}
 	if err := i.VerifyBundle(i.Platform); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if !filepath.IsAbs(i.Verifier) {
 		return errors.New("Private payload verifier is unavailable")
@@ -220,7 +221,7 @@ func (i Installer) Open() error {
 	content := i.launcherContent()
 	file, err := os.CreateTemp(i.Root, ".open-assistant-")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	name := file.Name()
 	defer os.Remove(name)
@@ -235,12 +236,12 @@ func (i Installer) Open() error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if err = os.Rename(name, launcher); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return exec.Command("/usr/bin/open", "-a", "Terminal", launcher).Run()
+	return errors.WithStack(exec.Command("/usr/bin/open", "-a", "Terminal", launcher).Run())
 }
 
 func (i Installer) launcherContent() string {

@@ -1,11 +1,11 @@
 package organization
 
 import (
-	"errors"
 	"github.com/jackc/pgx/v5"
-	"net/http"
+	"github.com/pkg/errors"
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/httpx"
+	"net/http"
 )
 
 // Atomically confirm a committed move or cancel its operation ID. A request
@@ -30,22 +30,22 @@ func (s *Service) resolveResourceMove(w http.ResponseWriter, r *http.Request, c 
 	err := s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		var revision int64
 		if err := tx.QueryRow(r.Context(), `SELECT resource_revision FROM users WHERE id=$1 FOR UPDATE`, c.UserID).Scan(&revision); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		var user string
 		var expected int64
 		err := tx.QueryRow(r.Context(), `SELECT status,user_id,expected_revision FROM resource_department_operations WHERE operation_id=$1`, body.Operation).Scan(&state, &user, &expected)
 		if err == nil {
 			if user != c.UserID || expected != body.Revision {
-				return httpx.ErrInvalidState
+				return errors.WithStack(httpx.ErrInvalidState)
 			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
+			return errors.WithStack(err)
 		}
 		_, err = tx.Exec(r.Context(), `INSERT INTO resource_department_operations(operation_id,user_id,expected_revision,status) VALUES($1,$2,$3,'cancelled')`, body.Operation, c.UserID, body.Revision)
-		return err
+		return errors.WithStack(err)
 	})
 	result(w, r, map[string]any{"status": state}, err)
 }

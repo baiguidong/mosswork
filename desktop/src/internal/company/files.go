@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/pkg/errors"
 )
 
 const maxContent = 128 * 1024
@@ -38,7 +39,7 @@ func (g *Grant) UnmarshalJSON(data []byte) error {
 		Legacy  *bool `json:"allow_h3c"`
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if value.Company != nil && value.Legacy != nil && *value.Company != *value.Legacy {
 		return errors.New("conflicting directory consent")
@@ -138,11 +139,11 @@ func (x *Files) Add(path string, writable, allowCompany bool) (Grant, error) {
 	// Resolve the native selection once; retain an open directory handle thereafter.
 	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, errors.WithStack(err)
 	}
 	root, err := os.OpenRoot(path)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, errors.WithStack(err)
 	}
 	name := filepath.Base(path)
 	if len([]rune(name)) > 120 {
@@ -254,7 +255,7 @@ func (x *Files) Execute(ctx context.Context, f frame) FileResult {
 		}
 		defer dir.Close()
 		infos, err := dir.ReadDir(201)
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return failure("directory_unavailable")
 		}
 		result := FileResult{Kind: "local_directory", Status: "completed", Path: path, Entries: []Entry{}, Truncated: len(infos) > 200}
@@ -317,7 +318,7 @@ func (x *Files) journalPath(f frame, id string) (string, error) {
 	}
 	dir := filepath.Join(x.journal, f.DeviceID)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	return filepath.Join(dir, id+".json"), nil
 }
@@ -345,7 +346,7 @@ func (x *Files) lookup(f frame, id string) FileResult {
 func saveReceipt(path string, o operation, exclusive bool) error {
 	data, err := json.Marshal(o)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	target := path
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
@@ -354,7 +355,7 @@ func saveReceipt(path string, o operation, exclusive bool) error {
 	}
 	file, err := os.OpenFile(target, flags, 0600)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	_, err = file.Write(data)
 	if err == nil {
@@ -372,7 +373,7 @@ func saveReceipt(path string, o operation, exclusive bool) error {
 			_ = os.Remove(target)
 		}
 	}
-	return err
+	return errors.WithStack(err)
 }
 func (x *Files) write(ctx context.Context, d *directory, f frame, path string, data []byte) FileResult {
 	receipt, err := x.journalPath(f, f.CallID)

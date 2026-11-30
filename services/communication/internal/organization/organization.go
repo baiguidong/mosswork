@@ -4,15 +4,15 @@ package organization
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"github.com/jackc/pgx/v5"
-	"net/http"
+	"github.com/pkg/errors"
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/deps"
 	"mosswork/communication/internal/groups"
 	"mosswork/communication/internal/httpx"
 	"mosswork/communication/internal/idgen"
 	"mosswork/communication/internal/store"
+	"net/http"
 	"strings"
 )
 
@@ -59,23 +59,23 @@ func (s *Service) tx(r *http.Request, fn func(pgx.Tx) error) error {
 	return s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		var ok bool
 		if e := tx.QueryRow(r.Context(), `SELECT status='active' AND identity_version=$2 AND permissions ? 'departments' FROM users WHERE id=$1`, a.UserID, a.Version).Scan(&ok); e != nil || !ok {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
-		return fn(tx)
+		return errors.WithStack(fn(tx))
 	})
 }
 func audit(ctx context.Context, tx pgx.Tx, r *http.Request, action, id string, before, after any) error {
 	a, _ := auth.From(r)
 	b, e := json.Marshal(before)
 	if e != nil {
-		return e
+		return errors.WithStack(e)
 	}
 	v, e := json.Marshal(after)
 	if e != nil {
-		return e
+		return errors.WithStack(e)
 	}
 	_, e = tx.Exec(ctx, `INSERT INTO organization_audit(id,actor_id,action,object_id,before_data,after_data,request_id)VALUES($1,$2,$3,$4,$5,$6,$7)`, idgen.New("audit"), a.UserID, action, id, b, v, httpx.RequestID(r.Context()))
-	return e
+	return errors.WithStack(e)
 }
 func (s *Service) identity(w http.ResponseWriter, r *http.Request, c auth.Claims) {
 	var v struct {
@@ -101,7 +101,7 @@ func (s *Service) identity(w http.ResponseWriter, r *http.Request, c auth.Claims
 		var version int64
 		e := tx.QueryRow(r.Context(), `SELECT status,identity_version FROM users WHERE id=$1 FOR UPDATE`, v.UserID).Scan(&old, &version)
 		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-			return e
+			return errors.WithStack(e)
 		}
 		if version > v.Version {
 			return nil
@@ -112,34 +112,34 @@ func (s *Service) identity(w http.ResponseWriter, r *http.Request, c auth.Claims
 			tag, err := tx.Exec(r.Context(), `UPDATE users SET is_admin=COALESCE($2,is_admin),avatar_url=COALESCE($4,avatar_url),permissions=CASE WHEN $3 AND NOT (permissions ? 'groups_create') THEN permissions || '["groups_create"]'::jsonb ELSE permissions END
                 WHERE id=$1 AND (($2::boolean IS NOT NULL AND is_admin<>$2) OR ($3 AND NOT (permissions ? 'groups_create')) OR ($4::text IS NOT NULL AND avatar_url<>$4))`, v.UserID, v.IsAdmin, v.IsAdmin != nil && *v.IsAdmin && auth.Has(v.Permissions, "groups_create"), v.AvatarURL)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if tag.RowsAffected() == 0 {
 				return nil
 			}
 			if _, err := store.EmitSync(r.Context(), tx, v.UserID, "profile.updated", v.UserID, v.Version, map[string]string{"user_id": v.UserID}); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
-			return directoryChanged(r.Context(), tx)
+			return errors.WithStack(directoryChanged(r.Context(), tx))
 		}
 		if old == "deleted" && v.Status != "deleted" {
-			return httpx.ErrInvalidState
+			return errors.WithStack(httpx.ErrInvalidState)
 		}
 		p, e := json.Marshal(v.Permissions)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = tx.Exec(r.Context(), `INSERT INTO users(id,nickname,avatar_icon,status,identity_version,permissions,is_admin,avatar_url)VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,false),COALESCE($8,'')) ON CONFLICT(id) DO UPDATE SET nickname=excluded.nickname,avatar_icon=excluded.avatar_icon,status=excluded.status,identity_version=excluded.identity_version,permissions=excluded.permissions,is_admin=COALESCE($7,users.is_admin),avatar_url=COALESCE($8,users.avatar_url),updated_at=now()`, v.UserID, v.Nickname, v.AvatarIcon, v.Status, v.Version, p, v.IsAdmin, v.AvatarURL); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = groups.New(s.D).ReconcileAll(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = store.EmitSync(r.Context(), tx, v.UserID, "profile.updated", v.UserID, v.Version, map[string]string{"user_id": v.UserID}); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = directoryChanged(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		applied = true
 		return nil
@@ -152,27 +152,27 @@ func (s *Service) identity(w http.ResponseWriter, r *http.Request, c auth.Claims
 func ids(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]string, error) {
 	rows, e := tx.Query(ctx, sql, args...)
 	if e != nil {
-		return nil, e
+		return nil, errors.WithStack(e)
 	}
 	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
 		var id string
 		if e = rows.Scan(&id); e != nil {
-			return nil, e
+			return nil, errors.WithStack(e)
 		}
 		out = append(out, id)
 	}
-	return out, rows.Err()
+	return out, errors.WithStack(rows.Err())
 }
 func directoryChanged(ctx context.Context, tx pgx.Tx) error {
 	users, e := ids(ctx, tx, `SELECT id FROM users WHERE status='active' AND (permissions ? 'contacts' OR permissions ? 'messaging') ORDER BY id`)
 	if e != nil {
-		return e
+		return errors.WithStack(e)
 	}
 	for _, u := range users {
 		if _, e = store.EmitSync(ctx, tx, u, "contacts.changed", "", 0, map[string]bool{"replace": true}); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 	}
 	return nil
@@ -238,16 +238,16 @@ type Department struct {
 
 func valid(ctx context.Context, tx pgx.Tx, id string, d Department) error {
 	if strings.TrimSpace(d.Name) == "" || len([]rune(d.Name)) > 100 {
-		return httpx.ErrInvalidRequest
+		return errors.WithStack(httpx.ErrInvalidRequest)
 	}
 	if d.Parent != nil {
 		var bad bool
 		e := tx.QueryRow(ctx, `WITH RECURSIVE a AS(SELECT id,parent_id FROM departments WHERE id=$1 UNION ALL SELECT d.id,d.parent_id FROM departments d JOIN a ON d.id=a.parent_id) SELECT NOT EXISTS(SELECT 1 FROM departments WHERE id=$1) OR EXISTS(SELECT 1 FROM a WHERE id=$2)`, *d.Parent, id).Scan(&bad)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if bad {
-			return httpx.ErrInvalidRequest
+			return errors.WithStack(httpx.ErrInvalidRequest)
 		}
 	}
 	return nil
@@ -260,15 +260,15 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	id := idgen.New("dept")
 	e := s.tx(r, func(tx pgx.Tx) error {
 		if e := valid(r.Context(), tx, id, v); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e := tx.Exec(r.Context(), `INSERT INTO departments(id,name,parent_id,sort_order,enabled)VALUES($1,$2,$3,$4,$5)`, id, v.Name, v.Parent, v.Order, v.Enabled); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e := directoryChanged(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
-		return audit(r.Context(), tx, r, "department.create", id, nil, v)
+		return errors.WithStack(audit(r.Context(), tx, r, "department.create", id, nil, v))
 	})
 	result(w, r, map[string]string{"department_id": id}, e)
 }
@@ -287,10 +287,10 @@ func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
 		var old Department
 		e := tx.QueryRow(r.Context(), `SELECT name,parent_id,sort_order,enabled FROM departments WHERE id=$1`, id).Scan(&old.Name, &old.Parent, &old.Order, &old.Enabled)
 		if errors.Is(e, pgx.ErrNoRows) {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		next := old
 		if v.Name != nil {
@@ -298,7 +298,7 @@ func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if v.Parent != nil {
 			if json.Unmarshal(v.Parent, &next.Parent) != nil {
-				return httpx.ErrInvalidRequest
+				return errors.WithStack(httpx.ErrInvalidRequest)
 			}
 		}
 		if v.Order != nil {
@@ -308,23 +308,23 @@ func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
 			next.Enabled = *v.Enabled
 		}
 		if e = valid(r.Context(), tx, id, next); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = tx.Exec(r.Context(), `UPDATE departments SET name=$2,parent_id=$3,sort_order=$4,enabled=$5 WHERE id=$1`, id, next.Name, next.Parent, next.Order, next.Enabled); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if old.Enabled != next.Enabled {
 			if _, e = tx.Exec(r.Context(), `UPDATE users SET resource_revision=resource_revision+1 WHERE id IN (SELECT user_id FROM department_members WHERE department_id=$1)`, id); e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 		}
 		if e = groups.New(s.D).ReconcileAll(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = directoryChanged(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
-		return audit(r.Context(), tx, r, "department.update", id, old, next)
+		return errors.WithStack(audit(r.Context(), tx, r, "department.update", id, old, next))
 	})
 	result(w, r, map[string]bool{"updated": true}, e)
 }
@@ -342,11 +342,11 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 		var status string
 		var revision int64
 		if e := tx.QueryRow(r.Context(), `SELECT status,resource_revision FROM users WHERE id=$1 FOR UPDATE`, u).Scan(&status, &revision); e != nil || status == "deleted" {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		if v.Operation != "" {
 			if len(v.Operation) > 128 || v.Revision == nil {
-				return httpx.ErrInvalidRequest
+				return errors.WithStack(httpx.ErrInvalidRequest)
 			}
 			var opStatus, opUser string
 			var opRevision int64
@@ -357,49 +357,49 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 				if opStatus == "complete" && opUser == u && opRevision == *v.Revision && sameDepartment {
 					return nil
 				}
-				return httpx.ErrInvalidState
+				return errors.WithStack(httpx.ErrInvalidState)
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		if v.Revision != nil && *v.Revision != revision {
-			return httpx.ErrInvalidState.WithCode("organization_revision_conflict")
+			return errors.WithStack(httpx.ErrInvalidState.WithCode("organization_revision_conflict"))
 		}
 		var old *string
 		e := tx.QueryRow(r.Context(), `SELECT department_id FROM department_members WHERE user_id=$1`, u).Scan(&old)
 		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-			return e
+			return errors.WithStack(e)
 		}
 		if v.Department != nil {
 			var enabled bool
 			if e = tx.QueryRow(r.Context(), `SELECT enabled FROM departments WHERE id=$1`, *v.Department).Scan(&enabled); e != nil || !enabled {
-				return httpx.ErrInvalidRequest
+				return errors.WithStack(httpx.ErrInvalidRequest)
 			}
 		}
 		if _, e = tx.Exec(r.Context(), `DELETE FROM department_members WHERE user_id=$1`, u); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if v.Department != nil {
 			if _, e = tx.Exec(r.Context(), `INSERT INTO department_members(department_id,user_id)VALUES($1,$2)`, *v.Department, u); e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 		}
 		if _, e = tx.Exec(r.Context(), `UPDATE users SET resource_revision=resource_revision+1 WHERE id=$1`, u); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if v.Operation != "" {
 			if _, e = tx.Exec(r.Context(), `INSERT INTO resource_department_operations(operation_id,user_id,expected_revision,department_id,status) VALUES($1,$2,$3,$4,'complete')`, v.Operation, u, *v.Revision, v.Department); e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 		}
 		if e = groups.New(s.D).ReconcileAll(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = directoryChanged(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
-		return audit(r.Context(), tx, r, "member.assign", u, old, v.Department)
+		return errors.WithStack(audit(r.Context(), tx, r, "member.assign", u, old, v.Department))
 	})
 	result(w, r, map[string]bool{"updated": true}, e)
 }
@@ -413,43 +413,43 @@ func (s *Service) group(w http.ResponseWriter, r *http.Request) {
 		var name string
 		var enabled bool
 		if e := tx.QueryRow(r.Context(), `SELECT name,enabled FROM departments WHERE id=$1`, dept).Scan(&name, &enabled); e != nil || !enabled {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		e := tx.QueryRow(r.Context(), `SELECT conversation_id FROM department_groups WHERE department_id=$1`, dept).Scan(&conv)
 		if e == nil {
 			return nil
 		}
 		if !errors.Is(e, pgx.ErrNoRows) {
-			return e
+			return errors.WithStack(e)
 		}
 		members, e := desired(r.Context(), tx, dept)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if len(members) == 0 {
-			return httpx.ErrInvalidState
+			return errors.WithStack(httpx.ErrInvalidState)
 		}
 		if len(members) > s.D.Cfg.Limits.GroupMaxMembers {
-			return httpx.ErrGroupFull
+			return errors.WithStack(httpx.ErrGroupFull)
 		}
 		conv = idgen.New("conv")
 		a, _ := auth.From(r)
 		if _, e = tx.Exec(r.Context(), `INSERT INTO conversations(id,type,created_by)VALUES($1,'group',$2)`, conv, a.UserID); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = tx.Exec(r.Context(), `INSERT INTO group_settings(conversation_id,owner_id,name,group_kind)VALUES($1,$2,$3,'department')`, conv, members[0], name); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if _, e = tx.Exec(r.Context(), `INSERT INTO department_groups(department_id,conversation_id)VALUES($1,$2)`, dept, conv); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = groups.New(s.D).Reconcile(r.Context(), tx, conv); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = directoryChanged(r.Context(), tx); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
-		return audit(r.Context(), tx, r, "department.group", dept, nil, map[string]string{"conversation_id": conv})
+		return errors.WithStack(audit(r.Context(), tx, r, "department.group", dept, nil, map[string]string{"conversation_id": conv}))
 	})
 	result(w, r, map[string]string{"conversation_id": conv}, e)
 }

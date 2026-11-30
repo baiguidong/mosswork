@@ -187,7 +187,9 @@ def _build_log_handler(
     )
     # Rotated files get a date suffix, e.g. mosswork.log.2026-07-16
     handler.suffix = "%Y-%m-%d"
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
+    from octop.infra.utils.log_redaction import DiagnosticFormatter
+
+    handler.setFormatter(DiagnosticFormatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
     return handler
 
 
@@ -901,11 +903,13 @@ class MossworkServer:
     # ----- helpers -----
 
     def _setup_logging(self) -> None:
+        from octop.infra.error_diagnostics import install_error_diagnostics
+
         if self.role != "monolith":
             logging.basicConfig(level=os.environ.get("MOSSWORK_LOG_LEVEL", "info").upper())
             logging.getLogger("httpx").setLevel(logging.WARNING)
             logging.getLogger("httpcore").setLevel(logging.WARNING)
-            return
+        install_error_diagnostics()
         log_dir = self.paths.logs_dir
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.paths.log

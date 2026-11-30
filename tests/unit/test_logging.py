@@ -129,6 +129,19 @@ def test_setup_logging_creates_logs_dir_and_file(tmp_path: Path, monkeypatch):
     assert root.level == logging.INFO
 
 
+def test_non_monolith_keeps_console_and_file_error_stacks(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    server = MossworkServer(home=tmp_path / ".mosswork", role="worker")
+    server._setup_logging()
+    try:
+        raise TimeoutError("worker provider blocked")
+    except TimeoutError:
+        logging.getLogger("worker").exception("worker failed")
+    assert "worker provider blocked" in capsys.readouterr().err
+    text = server.paths.log.read_text(encoding="utf-8")
+    assert "Traceback" in text and "worker provider blocked" in text
+
+
 def test_setup_logging_migrates_legacy_log(tmp_path: Path):
     home = tmp_path / ".mosswork"
     legacy = home / "mosswork.log"

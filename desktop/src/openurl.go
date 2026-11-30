@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"net/url"
 	"reflect"
@@ -9,6 +8,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -17,12 +17,12 @@ const openURLEventPrefix = "desktop:open-url:"
 func (a *App) OpenExternal(raw string) error {
 	sanitized, err := validateOpenURL(raw)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if a.app == nil {
-		return fmt.Errorf("application is not ready")
+		return errors.Errorf("application is not ready")
 	}
-	return a.app.Browser.OpenURL(sanitized)
+	return errors.WithStack(a.app.Browser.OpenURL(sanitized))
 }
 
 type openURLEventListener struct {
@@ -38,7 +38,7 @@ func (l *openURLEventListener) DispatchWailsEvent(event *application.CustomEvent
 		return
 	}
 	if err := l.open(raw); err != nil {
-		log.Printf("open external url: %v", err)
+		log.Printf("open external url: %v", formatDesktopError(err))
 	}
 }
 
@@ -84,23 +84,23 @@ func attachDesktopEventListener(app *application.App, listener application.Wails
 func validateOpenURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("url is not allowed")
+		return "", errors.Errorf("url is not allowed")
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("url is not allowed")
+		return "", errors.Errorf("url is not allowed")
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
 		if parsed.Host == "" {
-			return "", fmt.Errorf("url is not allowed")
+			return "", errors.Errorf("url is not allowed")
 		}
 	case "mailto":
 		if parsed.Opaque == "" && strings.Trim(parsed.Path, "/") == "" {
-			return "", fmt.Errorf("url is not allowed")
+			return "", errors.Errorf("url is not allowed")
 		}
 	default:
-		return "", fmt.Errorf("url is not allowed")
+		return "", errors.Errorf("url is not allowed")
 	}
 	return parsed.String(), nil
 }

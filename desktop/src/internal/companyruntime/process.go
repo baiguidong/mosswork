@@ -5,7 +5,6 @@ package companyruntime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/pkg/errors"
 )
 
 type Message struct {
@@ -68,19 +69,19 @@ func Start(python, launch, dir string, env []string, event func(Message)) (*Proc
 	configure(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		stdin.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
-	// Avoid leaking prompts, paths or credentials from third-party libraries.
-	diagnostics := &runtimeDiagnostics{}
+	// Preserve startup failures in private local logs; UI events remain categorical.
+	diagnostics := newRuntimeDiagnostics(env)
 	cmd.Stderr = diagnostics
 	if err = cmd.Start(); err != nil {
 		stdin.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	p := &Process{cmd: cmd, stdin: stdin, pending: map[string]chan Message{}, done: make(chan struct{})}
 	go func() {
@@ -114,6 +115,7 @@ func Start(python, launch, dir string, env []string, event func(Message)) (*Proc
 			}
 		}
 		_ = cmd.Wait()
+		diagnostics.flush()
 		category := diagnostics.category()
 		if outputFailure != "" {
 			category = outputFailure
@@ -137,21 +139,21 @@ func (p *Process) Request(ctx context.Context, method string, params any) (json.
 	err := json.NewEncoder(p.stdin).Encode(map[string]any{"id": id, "method": method, "params": params})
 	p.writeMu.Unlock()
 	if err != nil {
-		return nil, ErrDisconnected
+		return nil, errors.WithStack(ErrDisconnected)
 	}
 	select {
 	case m := <-ch:
 		if m.Error != "" {
 			if m.ErrorCode != "" {
-				return nil, &RPCError{Reply: m}
+				return nil, errors.WithStack(&RPCError{Reply: m})
 			}
 			return nil, errors.New(m.Error)
 		}
 		return m.Result, nil
 	case <-p.done:
-		return nil, ErrDisconnected
+		return nil, errors.WithStack(ErrDisconnected)
 	case <-ctx.Done():
-		return nil, errors.New("本地运行时响应超时；请核对任务状态，避免重复执行")
+		return nil, errors.Wrap(ctx.Err(), "本地运行时响应超时；请核对任务状态，避免重复执行")
 	}
 }
 func fmtID(v uint64) string {

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/pkg/errors"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )

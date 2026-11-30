@@ -13,6 +13,7 @@ def build_dashboard(root: Path) -> dict:
     dashboard = root / "dashboard"
     destination = root / "desktop/src/assets/company-dashboard.zip"
     environment = dict(os.environ, VITE_DESKTOP_BUNDLE="1", VITE_STATIC_CDN_BASE="")
+    environment.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
     with tempfile.TemporaryDirectory(prefix="mosswork-company-ui-") as temporary:
         output = Path(temporary) / "dashboard"
         subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(output)],

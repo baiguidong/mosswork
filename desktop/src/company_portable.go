@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -15,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/pkg/errors"
 )
 
 type companyManifest struct {
@@ -25,7 +25,7 @@ type companyManifest struct {
 }
 
 func validateCompanyRuntime(root string) error {
-	return validateCompanyRuntimeWorkers(root, 4)
+	return errors.WithStack(validateCompanyRuntimeWorkers(root, 4))
 }
 
 func companyRuntimeRequired(root string) []string {
@@ -53,7 +53,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 	}
 	for _, name := range companyRuntimeRequired(root) {
 		if _, ok := m.Files[name]; !ok {
-			return fmt.Errorf("企业运行时缺少必要工具：%s", name)
+			return errors.Errorf("企业运行时缺少必要工具：%s", name)
 		}
 	}
 	for name := range m.Files {
@@ -65,7 +65,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 	// repeating EvalSymlinks on every ancestor of all 36,000 package files.
 	directory, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer directory.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -87,7 +87,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 					_, openErr = io.Copy(h, file)
 					file.Close()
 					if openErr == nil && hex.EncodeToString(h.Sum(nil)) != item.digest {
-						openErr = fmt.Errorf("企业运行时校验失败：%s；请重新安装", item.path)
+						openErr = errors.Errorf("企业运行时校验失败：%s；请重新安装", item.path)
 					}
 				}
 				if openErr != nil {
@@ -100,7 +100,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 	verified := 0
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return errors.WithStack(walkErr)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("企业运行时不允许符号链接")
@@ -110,7 +110,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 		}
 		relative, err := filepath.Rel(root, path)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		relative = filepath.ToSlash(relative)
 		if relative == "company-runtime-manifest.json" {
@@ -118,17 +118,17 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 		}
 		want, ok := m.Files[relative]
 		if !ok {
-			return fmt.Errorf("企业运行时包含未校验文件：%s", relative)
+			return errors.Errorf("企业运行时包含未校验文件：%s", relative)
 		}
 		if !entry.Type().IsRegular() {
-			return fmt.Errorf("企业运行时文件不可读：%s", relative)
+			return errors.Errorf("企业运行时文件不可读：%s", relative)
 		}
 		select {
 		case checks <- check{relative, want}:
 			verified++
 			return nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.WithStack(ctx.Err())
 		}
 	})
 	if err != nil {
@@ -137,10 +137,10 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 	close(checks)
 	group.Wait()
 	if failure != nil {
-		return failure
+		return errors.WithStack(failure)
 	}
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if verified != len(m.Files) {
 		return errors.New("企业运行时文件缺失，请重新安装")
@@ -156,7 +156,7 @@ func validateCompanyRuntimeWorkers(root string, workers int) error {
 func verifyCompanyZip(path string) error {
 	r, err := zip.OpenReader(path)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer r.Close()
 	for _, f := range r.File {
@@ -185,7 +185,7 @@ func (c *companyPortableCache) prepare(zipPath, home string, prepare func(string
 	defer c.Unlock()
 	info, err := os.Stat(zipPath)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	key := companyPortableKey{zipPath, home, info.Size(), info.ModTime().UnixNano()}
 	if c.key == key && c.root != "" && launchReady(c.root) {
@@ -193,7 +193,7 @@ func (c *companyPortableCache) prepare(zipPath, home string, prepare func(string
 	}
 	root, err := prepare(zipPath, home)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	c.key, c.root = key, root
 	return root, nil
@@ -235,7 +235,7 @@ func companyPortableArchive() (string, error) {
 	digest := sha256.Sum256(embeddedPortable)
 	directory := filepath.Join(home, "company-runtime", "bundled")
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	archive := filepath.Join(directory, hex.EncodeToString(digest[:])+".zip")
 	valid := false
@@ -248,7 +248,7 @@ func companyPortableArchive() (string, error) {
 	if !valid {
 		temporary, err := os.CreateTemp(directory, ".payload-*")
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		defer os.Remove(temporary.Name())
 		_, writeErr := temporary.Write(embeddedPortable)
@@ -257,18 +257,18 @@ func companyPortableArchive() (string, error) {
 		}
 		closeErr := temporary.Close()
 		if writeErr != nil {
-			return "", writeErr
+			return "", errors.WithStack(writeErr)
 		}
 		if closeErr != nil {
-			return "", closeErr
+			return "", errors.WithStack(closeErr)
 		}
 		// Only a corrupt private cached archive can exist at this content key.
 		// Windows cannot rename over it; live runtimes are in separate folders.
 		if err = os.Remove(archive); err != nil && !os.IsNotExist(err) {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		if err = os.Rename(temporary.Name(), archive); err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 	}
 	embeddedCompanyArchive.data, embeddedCompanyArchive.home, embeddedCompanyArchive.path = embeddedPortable, home, archive
@@ -282,7 +282,7 @@ func prepareCompanyPortable(zipPath, home string) (string, error) {
 func prepareCompanyPortableChecked(zipPath, home string, validate func(string) error) (string, error) {
 	archive, err := companyArchiveStamp(zipPath)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if root := cachedCompanyRuntime(home, archive); root != "" {
 		return root, nil
@@ -291,13 +291,13 @@ func prepareCompanyPortableChecked(zipPath, home string, validate func(string) e
 	_ = os.Remove(companyCheckPath(home, archive.Path))
 	file, err := os.Open(zipPath)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	h := sha256.New()
 	_, err = io.Copy(h, file)
 	file.Close()
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	// Content-addressed installs keep existing runtimes and account state intact
 	// during upgrade/rollback; the company runner never initializes ~/.mosswork/portable.
@@ -308,22 +308,22 @@ func prepareCompanyPortableChecked(zipPath, home string, validate func(string) e
 		return root, nil
 	}
 	if err = verifyCompanyZip(zipPath); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	next := root + ".new"
 	if err = unzipGreen(zipPath, next); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err = validate(next); err != nil {
 		_ = os.RemoveAll(next)
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err = os.MkdirAll(filepath.Dir(root), 0700); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	_ = os.RemoveAll(root)
 	if err = os.Rename(next, root); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	recordCompanyRuntime(home, archive, digest, root)
 	return root, nil

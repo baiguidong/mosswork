@@ -5,12 +5,35 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from octop.api.deps import get_server, require_admin
 from octop.infra.diagnostics import enterprise_storage, readiness
+from octop.infra.error_diagnostics import errors
 
 router = APIRouter()
+
+
+class ErrorDiagnostic(BaseModel):
+    diagnostic_id: str
+    request_id: str
+    timestamp: float = Field(description="Unix timestamp of the failure")
+    logger: str
+    level: str
+    text: str = Field(description="Original exception chain, with credential patterns redacted")
+    truncated: bool
+
+
+@router.get(
+    "/errors",
+    summary="Recent local error stacks",
+    response_model=list[ErrorDiagnostic],
+    description="Administrator only. Latest 200 errors in this process; cleared on restart. Rotating server logs retain full records. No telemetry is sent.",
+    dependencies=[Depends(require_admin())],
+)
+async def error_records(response: Response) -> list[dict[str, Any]]:
+    response.headers["Cache-Control"] = "no-store"
+    return errors.snapshot()
 
 
 @router.get("", summary="Health check")

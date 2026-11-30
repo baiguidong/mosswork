@@ -4,11 +4,11 @@ package groups
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/deps"
@@ -76,7 +76,7 @@ func (s *Service) membership(ctx context.Context, q queryable, convID, user stri
 		return mi, false, nil
 	}
 	if err != nil {
-		return mi, false, httpx.ErrStorage
+		return mi, false, errors.WithStack(httpx.ErrStorage)
 	}
 	err = q.QueryRow(ctx, `SELECT role, epoch, visible_from_seq, mute_until FROM member_epochs
 		WHERE conversation_id=$1 AND user_id=$2 AND left_at IS NULL`, convID, user).
@@ -85,7 +85,7 @@ func (s *Service) membership(ctx context.Context, q queryable, convID, user stri
 		return mi, true, nil // group exists, not an active member
 	}
 	if err != nil {
-		return mi, true, httpx.ErrStorage
+		return mi, true, errors.WithStack(httpx.ErrStorage)
 	}
 	mi.Active = true
 	return mi, true, nil
@@ -100,18 +100,18 @@ func (s *Service) activeMembers(ctx context.Context, q interface {
 }, convID string) ([]string, error) {
 	rows, err := q.Query(ctx, `SELECT user_id FROM member_epochs WHERE conversation_id=$1 AND left_at IS NULL ORDER BY user_id`, convID)
 	if err != nil {
-		return nil, httpx.ErrStorage
+		return nil, errors.WithStack(httpx.ErrStorage)
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var u string
 		if err := rows.Scan(&u); err != nil {
-			return nil, httpx.ErrStorage
+			return nil, errors.WithStack(httpx.ErrStorage)
 		}
 		out = append(out, u)
 	}
-	return out, rows.Err()
+	return out, errors.WithStack(rows.Err())
 }
 
 func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +186,7 @@ func (s *Service) memberViews(ctx context.Context, conv string) ([]map[string]an
         FROM member_epochs me JOIN users u ON u.id=me.user_id LEFT JOIN job_titles j ON j.id=u.job_title_id JOIN group_settings g ON g.conversation_id=me.conversation_id LEFT JOIN group_member_grants gr ON gr.conversation_id=me.conversation_id AND gr.user_id=me.user_id
         WHERE me.conversation_id=$1 AND me.left_at IS NULL ORDER BY (me.role='owner') DESC,me.joined_at,me.user_id`, conv)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	defer rows.Close()
 	items := []map[string]any{}
@@ -197,11 +197,11 @@ func (s *Service) memberViews(ctx context.Context, conv string) ([]map[string]an
 		var avatar, grantedBy *string
 		var titleID, title *string
 		if err := rows.Scan(&uid, &role, &joined, &myNick, &nick, &avatar, &status, &until, &source, &grantedBy, &icon, &avatarURL, &titleID, &title); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		items = append(items, map[string]any{"user_id": uid, "role": role, "nickname": nick, "my_nickname": myNick, "avatar_asset_id": avatar, "avatar_icon": icon, "avatar_url": avatarURL, "job_title_id": titleID, "job_title": title, "joined_at": joined.UTC().Format(time.RFC3339), "archived": status != "active", "mute_until": until, "membership_source": source, "granted_by": grantedBy})
 	}
-	return items, rows.Err()
+	return items, errors.WithStack(rows.Err())
 }
 
 func (s *Service) handleMyMembership(w http.ResponseWriter, r *http.Request) {
@@ -220,22 +220,22 @@ func (s *Service) handleMyMembership(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		tag, e := tx.Exec(r.Context(), `UPDATE member_epochs SET my_nickname=$3 WHERE conversation_id=$1 AND user_id=$2 AND left_at IS NULL`, id, a.UserID, req.MyNickname)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if tag.RowsAffected() == 0 {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		members, e := s.activeMembers(r.Context(), tx, id)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		for _, u := range members {
 			if _, e = store.EmitSync(r.Context(), tx, u, "group.members.changed", id, 0, map[string]string{"conversation_id": id}); e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 		}
 		return nil

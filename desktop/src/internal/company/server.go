@@ -3,12 +3,13 @@ package company
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 // ServerAddress defaults bare addresses to HTTPS. Intranet HTTP must be explicit.
@@ -25,13 +26,13 @@ func ServerAddress(raw string) (string, error) {
 func (c *Client) CheckServer(ctx context.Context, raw string) (string, error) {
 	base, err := ServerAddress(raw)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/setup/status", nil)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	response, err := c.httpClient.Do(req)

@@ -2,8 +2,8 @@ package company
 
 import (
 	"context"
-	"errors"
 	"github.com/coder/websocket/wsjson"
+	"github.com/pkg/errors"
 	"time"
 )
 
@@ -24,17 +24,17 @@ func (c *Client) AddGrant(ctx context.Context, path string, writable, allowCompa
 	g, err := c.files.Add(path, writable, allowCompany)
 	c.mu.Unlock()
 	if err != nil {
-		return g, err
+		return g, errors.WithStack(err)
 	}
 	if err = c.publishGrants(ctx); err != nil {
 		c.files.Revoke(g.ID)
-		return Grant{}, err
+		return Grant{}, errors.WithStack(err)
 	}
 	return g, nil
 }
 func (c *Client) RevokeGrant(ctx context.Context, id string) error {
 	c.files.Revoke(id)
-	return c.publishGrants(ctx)
+	return errors.WithStack(c.publishGrants(ctx))
 }
 func (c *Client) publishGrants(ctx context.Context) error {
 	c.mu.Lock()
@@ -45,5 +45,5 @@ func (c *Client) publishGrants(ctx context.Context) error {
 	}
 	ctx, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
-	return wsjson.Write(ctx, conn, map[string]any{"type": "grants", "grants": wireGrants(c.files.Grants())})
+	return errors.WithStack(wsjson.Write(ctx, conn, map[string]any{"type": "grants", "grants": wireGrants(c.files.Grants())}))
 }

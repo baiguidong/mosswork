@@ -21,20 +21,29 @@ from pydantic import ConfigDict, Field
 from octop.infra.company_runtime import PROTOCOL_VERSION, SNAPSHOT_PROTOCOL_HEADER
 from octop.infra.company_runtime.model_context import calibrated_prompt_tokens
 
-_FIRST_BYTE_TIMEOUT_SECONDS = 120.0
+_FIRST_BYTE_TIMEOUT_SECONDS = 240.0
+_IDLE_TIMEOUT_SECONDS = 180.0
 _HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 
 class CompanyServiceError(RuntimeError):
-    def __init__(self, reason: str, status: int) -> None:
+    def __init__(self, reason: str, status: int, diagnostic_id: str = "") -> None:
         super().__init__(reason)
         self.status = status
+        self.diagnostic_id = diagnostic_id
 
 
 class CompanyModelError(RuntimeError):
-    def __init__(self, reason: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self, reason: str, *, retryable: bool = False, diagnostic_id: str = "", stage: str = ""
+    ) -> None:
         super().__init__(reason)
         self.retryable = retryable
+        self.diagnostic_id, self.stage = diagnostic_id, stage
+        if stage:
+            self.add_note(f"Operation stage={stage}")
+        if diagnostic_id:
+            self.add_note(f"Remote diagnostic_id={diagnostic_id} stage={stage}")
 
 
 class CompanyClient:
@@ -93,13 +102,20 @@ class CompanyClient:
                 await asyncio.sleep(0.25 * (attempt + 1))
         if response.is_error:
             reason = f"company_service_{response.status_code}"
+            diagnostic_id = ""
             try:
                 data = response.json()
                 error = data.get("error") or {}
                 reason = (error.get("details") or {}).get("reason") or error.get("code") or reason
+                diagnostic_id = error.get("diagnostic_id") or response.headers.get(
+                    "X-mosswork-Request-Id", ""
+                )
             except (ValueError, AttributeError):
                 pass
-            raise CompanyServiceError(reason, response.status_code)
+            error = CompanyServiceError(reason, response.status_code, diagnostic_id)
+            if diagnostic_id:
+                error.add_note(f"Remote diagnostic_id={diagnostic_id}")
+            raise error
         response.raise_for_status()
         return response.json()
 
@@ -142,16 +158,16 @@ class CompanyChatModel(BaseChatModel):
         generated = False
         finish_reason = None
         input_tokens = 0
+        pending: asyncio.Task[str] | None = None
         try:
             async with self.client.http.stream(
                 "POST",
                 f"tasks/{self.task_id}/model",
                 json=body,
-                timeout=httpx.Timeout(600, connect=10),
+                timeout=httpx.Timeout(270, connect=10),
             ) as response:
                 response.raise_for_status()
                 reader = response.aiter_lines()
-                pending: asyncio.Task[str] | None = None
                 waited = 0.0
                 while True:
                     if pending is None:
@@ -159,9 +175,20 @@ class CompanyChatModel(BaseChatModel):
                     done, _ = await asyncio.wait({pending}, timeout=_HEARTBEAT_INTERVAL_SECONDS)
                     if not done:
                         waited += _HEARTBEAT_INTERVAL_SECONDS
-                        if not received and waited >= _FIRST_BYTE_TIMEOUT_SECONDS:
+                        if waited >= (
+                            _IDLE_TIMEOUT_SECONDS if received else _FIRST_BYTE_TIMEOUT_SECONDS
+                        ):
                             pending.cancel()
-                            raise CompanyModelError("company_model_timeout", retryable=True)
+                            try:
+                                await pending
+                            except asyncio.CancelledError as exc:
+                                raise CompanyModelError(
+                                    "company_model_timeout",
+                                    retryable=not received,
+                                    stage="model.client.idle"
+                                    if received
+                                    else "model.client.first_byte",
+                                ) from exc
                         if self.progress:
                             self.progress({"status": "waiting"})
                         continue
@@ -180,7 +207,10 @@ class CompanyChatModel(BaseChatModel):
                         if value["error"] == "company_model_context_overflow" and not received:
                             raise ContextOverflowError("company_model_context_overflow")
                         raise CompanyModelError(
-                            value["error"], retryable=bool(value.get("retryable")) and not received
+                            value["error"],
+                            retryable=bool(value.get("retryable")) and not received,
+                            diagnostic_id=value.get("diagnostic_id", ""),
+                            stage=value.get("stage", ""),
                         )
                     received = True
                     message = cast(BaseMessageChunk, messages_from_dict([value])[0])
@@ -214,6 +244,10 @@ class CompanyChatModel(BaseChatModel):
                 else "company_model_connection_lost",
                 retryable=not received,
             ) from exc
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
 
     async def _agenerate(
         self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any

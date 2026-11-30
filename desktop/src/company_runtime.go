@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -22,6 +21,8 @@ import (
 
 	"mosswork.desktop/internal/company"
 	"mosswork.desktop/internal/companyruntime"
+
+	"github.com/pkg/errors"
 )
 
 const runtimeEventPrefix = "desktop:runtime:"
@@ -34,8 +35,46 @@ type runtimePreparationError struct{ cause error }
 
 type devicePreparationError struct{ error }
 
+type runtimeCodeError struct {
+	code  string
+	cause error
+}
+
+func (e *runtimeCodeError) Error() string { return e.code }
+func (e *runtimeCodeError) Unwrap() error { return e.cause }
+
+func (e *runtimeCodeError) Format(state fmt.State, verb rune) {
+	if verb == 'v' && state.Flag('+') {
+		_, _ = fmt.Fprintf(state, "%+v\n%s", e.cause, e.code)
+		return
+	}
+	_, _ = fmt.Fprintf(state, "%"+string(verb), e.Error())
+}
+
+func (e *devicePreparationError) Unwrap() error { return e.error }
+
+func (e *devicePreparationError) Format(state fmt.State, verb rune) {
+	if verb == 'v' && state.Flag('+') {
+		_, _ = fmt.Fprintf(state, "%+v", e.error)
+		return
+	}
+	_, _ = fmt.Fprintf(state, "%"+string(verb), e.Error())
+}
+
 func (e *runtimePreparationError) Error() string { return e.cause.Error() }
 func (e *runtimePreparationError) Unwrap() error { return e.cause }
+
+func (e *runtimePreparationError) Format(state fmt.State, verb rune) {
+	if verb == 'v' && state.Flag('+') {
+		_, _ = fmt.Fprintf(state, "%+v", e.cause)
+		return
+	}
+	_, _ = fmt.Fprintf(state, "%"+string(verb), e.Error())
+}
+
+func formatDesktopError(err error) string {
+	return companyruntime.DiagnosticError(errors.WithStack(err))
+}
 
 func companyStateDir(base string, owner int64) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", base, owner)))
@@ -107,8 +146,12 @@ func (a *App) dispatchRuntimeEvent(name string) {
 			payload["error_code"] = code
 			payload["stage"] = stage
 			payload["retryable"] = retryable
-			if code == "local_runtime_error" {
-				payload["diagnostic_id"] = runtimeDiagnostic(stage, "unknown")
+			localDiagnostic := runtimeDiagnostic(stage, "request_failed", err)
+			var rpcError *companyruntime.RPCError
+			if errors.As(err, &rpcError) && rpcError.Reply.DiagnosticID != "" {
+				payload["diagnostic_id"] = rpcError.Reply.DiagnosticID
+			} else {
+				payload["diagnostic_id"] = localDiagnostic
 			}
 			if action != "" {
 				payload["action"] = action
@@ -176,7 +219,7 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			return nil, errors.New("账号或工作目录已切换，图片预览已取消")
 		}
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		return preview, nil
 	}
@@ -194,7 +237,7 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 		}
 		path, err := checkedRuntimeArtifact(workspace, p.Path, p.SHA256, currentReceipt)
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		a.companyMu.Lock()
 		defer a.companyMu.Unlock()
@@ -202,14 +245,14 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			return nil, errors.New("账号或工作目录已切换，请重新打开当前账号文件")
 		}
 		if runtime.GOOS == "darwin" {
-			return nil, exec.Command("/usr/bin/open", "-R", path).Run()
+			return nil, errors.WithStack(exec.Command("/usr/bin/open", "-R", path).Run())
 		}
 		if runtime.GOOS == "windows" {
 			c := exec.Command("explorer.exe", "/select,"+path)
 			if err := c.Start(); err != nil {
-				return nil, err
+				return nil, errors.WithStack(err)
 			}
-			return nil, c.Process.Release()
+			return nil, errors.WithStack(c.Process.Release())
 		}
 		return nil, errors.New("当前系统不支持打开文件位置")
 	}
@@ -221,31 +264,31 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 		if json.Unmarshal(params, &options) == nil && options.VerifyTools {
 			root, err := ensureCompanyPortable()
 			if err != nil {
-				return nil, err
+				return nil, errors.WithStack(err)
 			}
 			if err := validateCompanyRuntime(root); err != nil {
 				readyCompanyPortable.invalidate(root)
-				return nil, err
+				return nil, errors.WithStack(err)
 			}
 		}
 	}
 	process, err := a.ensureRuntimeProcess(nonce, base, method, ensureCompanyPortable)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	result, err := process.Request(ctx, method, params)
 	if method == "start" && err != nil && err.Error() == "device_rejected_before_task" {
-		return nil, &devicePreparationError{errors.New("device_session_expired")}
+		return nil, errors.WithStack(&devicePreparationError{&runtimeCodeError{code: "device_session_expired", cause: err}})
 	}
 	if method == "start" && err != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, companyruntime.ErrDisconnected)) {
-		return nil, errors.New("task_result_unknown")
+		return nil, errors.WithStack(&runtimeCodeError{code: "task_result_unknown", cause: err})
 	}
 	if method == "hitl_resume" && err != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, companyruntime.ErrDisconnected)) {
-		return nil, errors.New("approval_result_unknown")
+		return nil, errors.WithStack(&runtimeCodeError{code: "approval_result_unknown", cause: err})
 	}
-	return result, err
+	return result, errors.WithStack(err)
 }
 
 func runtimeErrorCode(value string) string {
@@ -262,7 +305,7 @@ var runtimeHTTPError = regexp.MustCompile(`^company_model_http_[1-5][0-9]{2}$`)
 
 var diagnosticMu sync.Mutex
 
-func runtimeDiagnostic(stage, category string) string {
+func runtimeDiagnostic(stage, category string, causes ...error) string {
 	diagnosticMu.Lock()
 	defer diagnosticMu.Unlock()
 	dir := filepath.Join(mossworkHome(), "company-runtime", "diagnostics")
@@ -284,6 +327,15 @@ func runtimeDiagnostic(stage, category string) string {
 	if _, err := fmt.Fprintln(file, time.Now().UTC().Format(time.RFC3339), id, stage, category); err != nil {
 		return ""
 	}
+	for _, cause := range causes {
+		if _, err := fmt.Fprintln(file, companyruntime.DiagnosticError(cause)); err != nil {
+			return ""
+		}
+		var rpc *companyruntime.RPCError
+		if errors.As(cause, &rpc) && rpc.Reply.DiagnosticID != "" {
+			_, _ = fmt.Fprintln(file, "remote diagnostic_id="+rpc.Reply.DiagnosticID)
+		}
+	}
 	return id
 }
 
@@ -300,7 +352,7 @@ func runtimeErrorMetadata(err error) (code, stage string, retryable bool, action
 		case "check_task_status", "check_workspace", "check_compatibility", "check_toolkit", "check_file_permissions":
 			action = rpc.Reply.Action
 		}
-		return code, stage, false, action
+		retryable = false
 	}
 	var preparationErr *runtimePreparationError
 	if errors.As(err, &preparationErr) {
@@ -372,9 +424,9 @@ func (a *App) ensureRuntimeProcess(nonce, base, method string, prepare func() (s
 	identity, _, err := client.RuntimeIdentity()
 	if err != nil {
 		if method == "start" || method == "status" || method == "hitl_resume" {
-			return nil, &devicePreparationError{err}
+			return nil, errors.WithStack(&devicePreparationError{err})
 		}
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	if a.company != client || a.workspaceNonce != nonce || a.companyURL != base {
@@ -401,7 +453,7 @@ func (a *App) ensureRuntimeProcess(nonce, base, method string, prepare func() (s
 	if errors.Is(err, errRuntimeLaunch) {
 		return a.startRuntimeProcess(nonce, base, workspace, epoch, identity, prepare)
 	}
-	return process, err
+	return process, errors.WithStack(err)
 }
 
 func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, identity company.Status, prepare func() (string, error)) (*companyruntime.Process, error) {
@@ -414,7 +466,7 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 	a.emitRuntimeProgress(nonce, base, epoch, "tools")
 	root, err := prepare()
 	if err != nil {
-		return nil, &runtimePreparationError{cause: err}
+		return nil, errors.WithStack(&runtimePreparationError{cause: err})
 	}
 	stateDir := companyStateDir(base, identity.OwnerUserID)
 	if err = os.MkdirAll(stateDir, 0700); err != nil {
@@ -434,7 +486,7 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 	if credential == "" || latest.DeviceID != identity.DeviceID || latest.OwnerUserID != identity.OwnerUserID {
 		a.companyMu.Unlock()
 		if credential == "" && latest.DeviceID == identity.DeviceID && latest.OwnerUserID == identity.OwnerUserID {
-			return nil, &devicePreparationError{errors.New("device_disconnected")}
+			return nil, errors.WithStack(&devicePreparationError{errors.New("device_disconnected")})
 		}
 		return nil, errors.New("device_disconnected")
 	}
@@ -460,13 +512,13 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 		close(events)
 		a.companyMu.Unlock()
 		readyCompanyPortable.invalidate(root)
-		return nil, &runtimePreparationError{cause: errRuntimeLaunch}
+		return nil, errors.WithStack(&runtimePreparationError{cause: errRuntimeLaunch})
 	}
 	a.companyRuntime = process
 	a.companyMu.Unlock()
 	a.emitRuntimeProgress(nonce, base, epoch, "runtime")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	_, err = process.Request(ctx, "initialize", map[string]any{"company_url": base, "credential": credential, "device_id": identity.DeviceID, "owner_user_id": identity.OwnerUserID, "workspace": workspace, "state_dir": stateDir, "execute_authorized": true})
 	cancel()
 	a.companyMu.Lock()
@@ -487,16 +539,16 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 	a.companyMu.Unlock()
 	process.Close()
 	if err != nil && !errors.Is(err, companyruntime.ErrDisconnected) {
-		return nil, &runtimePreparationError{cause: err}
+		return nil, errors.WithStack(&runtimePreparationError{cause: err})
 	}
 	readyCompanyPortable.invalidate(root)
 	// Wait for the child to release the tool files before repair, particularly
 	// on Windows where a running executable cannot be replaced.
 	select {
 	case <-process.Done():
-		return nil, &runtimePreparationError{cause: errRuntimeLaunch}
+		return nil, errors.WithStack(&runtimePreparationError{cause: errRuntimeLaunch})
 	case <-time.After(3 * time.Second):
-		return nil, &runtimePreparationError{cause: companyruntime.ErrDisconnected}
+		return nil, errors.WithStack(&runtimePreparationError{cause: companyruntime.ErrDisconnected})
 	}
 }
 
@@ -540,7 +592,7 @@ func (a *App) deliverRuntimeEvent(nonce, base string, epoch uint64, m companyrun
 		}
 	}
 	m = applyRuntimeErrorTranslation(m)
-	if m.Event == "runtime_exit" || m.ErrorCode == "local_runtime_error" {
+	if m.DiagnosticID == "" && (m.Event == "runtime_exit" || m.ErrorCode == "local_runtime_error") {
 		stage, category := "task_execute", "unknown"
 		if m.Event == "runtime_exit" {
 			m.Stage = "runtime_exit"

@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -69,7 +69,7 @@ func (a *App) configureDesktopUpdates() {
 		a.app.Event.Emit("desktop:update:changed")
 	})
 	if err != nil {
-		log.Printf("configure desktop updates: %v", err)
+		log.Printf("configure desktop updates: %v", formatDesktopError(err))
 	}
 	a.updateContext, a.updateCancel = context.WithCancel(context.Background())
 	for _, action := range []string{"check", "download", "restart"} {
@@ -156,7 +156,7 @@ func (a *App) runDesktopUpdateAction(action string) {
 		}
 		err = a.updates.Restart(ctx, func() error {
 			if err := a.desktopUpdateTaskGuard(ctx); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			a.updateClosing.Store(true)
 			return nil
@@ -166,7 +166,7 @@ func (a *App) runDesktopUpdateAction(action string) {
 		}
 	}
 	if err != nil {
-		log.Printf("desktop update %s: %v", action, err)
+		log.Printf("desktop update %s: %v", action, formatDesktopError(err))
 	}
 }
 
@@ -186,9 +186,9 @@ func (a *App) desktopUpdateTaskGuard(ctx context.Context) error {
 	defer cancel()
 	status, err := process.Request(check, "status", json.RawMessage(`{}`))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return desktopUpdateIdle(status)
+	return errors.WithStack(desktopUpdateIdle(status))
 }
 
 // Release tooling invokes the actual native executable in an isolated home.
@@ -199,25 +199,25 @@ func verifyDesktopUpdatePayload() error {
 	}
 	root, err := ensureCompanyPortable()
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "company-runtime-manifest.json"))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	var manifest struct {
 		Version string `json:"mosswork_version"`
 	}
 	if err = json.Unmarshal(data, &manifest); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if manifest.Version != desktopVersion {
 		return errors.New("native client and bundled runtime versions differ")
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]string{
+	return errors.WithStack(json.NewEncoder(os.Stdout).Encode(map[string]string{
 		"client_version": desktopVersion, "runtime_version": manifest.Version,
 		"platform": runtime.GOOS, "arch": runtime.GOARCH,
-	})
+	}))
 }
 
 func desktopUpdateIdle(data json.RawMessage) error {

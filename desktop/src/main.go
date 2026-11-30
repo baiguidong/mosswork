@@ -18,6 +18,7 @@ import (
 	"mosswork.desktop/internal/companyui"
 	"mosswork.desktop/internal/desktopupdate"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -127,10 +128,10 @@ func (a *App) GetSettings() Settings {
 // SaveLoginLocale is available before authentication and only changes local UI language.
 func (a *App) SaveLoginLocale(locale Locale) (Settings, error) {
 	if locale != LocaleZH && locale != LocaleEN {
-		return a.store.get(), fmt.Errorf("unsupported locale")
+		return a.store.get(), errors.Errorf("unsupported locale")
 	}
 	if err := a.store.saveLocale(locale); err != nil {
-		return a.store.get(), err
+		return a.store.get(), errors.WithStack(err)
 	}
 	a.applyDesktopBranding(locale)
 	return a.store.get(), nil
@@ -143,12 +144,12 @@ func (a *App) GetSettingsStatus() (Settings, error) {
 	}
 	status, err := a.app.Autostart.Status()
 	if err != nil {
-		return s, fmt.Errorf("read autostart status: %w", err)
+		return s, errors.Wrapf(err, "read autostart status")
 	}
 	if s.Autostart != status.Enabled {
 		s.Autostart = status.Enabled
 		if err := a.store.save(s); err != nil {
-			return s, err
+			return s, errors.WithStack(err)
 		}
 	}
 	return s, nil
@@ -157,21 +158,21 @@ func (a *App) GetSettingsStatus() (Settings, error) {
 func (a *App) SaveSettings(next Settings) (Settings, error) {
 	cur, err := a.GetSettingsStatus()
 	if err != nil {
-		return cur, err
+		return cur, errors.WithStack(err)
 	}
 	autostart, err := a.setAutostart(next.Autostart)
 	if err != nil {
-		return cur, err
+		return cur, errors.WithStack(err)
 	}
 	if err := a.sleep.set(next.PreventSleep); err != nil {
 		if _, rollbackErr := a.setAutostart(cur.Autostart); rollbackErr != nil {
-			log.Printf("rollback autostart after sleep prevention failure: %v", rollbackErr)
+			log.Printf("rollback autostart after sleep prevention failure: %v", formatDesktopError(rollbackErr))
 		}
-		return cur, err
+		return cur, errors.WithStack(err)
 	}
 	next.Autostart = autostart
 	if err := a.store.save(next); err != nil {
-		return cur, err
+		return cur, errors.WithStack(err)
 	}
 	saved := a.store.get()
 	a.applyDashboardPrefs(saved)
@@ -195,21 +196,21 @@ func (a *App) Quit() {
 
 func (a *App) setAutostart(on bool) (bool, error) {
 	if a.app == nil {
-		return false, fmt.Errorf("autostart is unavailable before the application starts")
+		return false, errors.Errorf("autostart is unavailable before the application starts")
 	}
 	if on {
 		if err := a.app.Autostart.Enable(); err != nil {
-			return false, fmt.Errorf("enable autostart: %w", err)
+			return false, errors.Wrapf(err, "enable autostart")
 		}
 	} else if err := a.app.Autostart.Disable(); err != nil {
-		return false, fmt.Errorf("disable autostart: %w", err)
+		return false, errors.Wrapf(err, "disable autostart")
 	}
 	status, err := a.app.Autostart.Status()
 	if err != nil {
-		return false, fmt.Errorf("read autostart status: %w", err)
+		return false, errors.Wrapf(err, "read autostart status")
 	}
 	if status.Enabled != on {
-		return status.Enabled, fmt.Errorf("autostart state did not update")
+		return status.Enabled, errors.Errorf("autostart state did not update")
 	}
 	return status.Enabled, nil
 }
@@ -402,14 +403,14 @@ func main() {
 	updater.HandleHelperMode()
 	if len(os.Args) == 2 && os.Args[1] == "--verify-private-payload" {
 		if err := verifyPrivatePayload(); err != nil {
-			log.Print(err)
+			log.Print(formatDesktopError(err))
 			os.Exit(1)
 		}
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--verify-update-payload" {
 		if err := verifyDesktopUpdatePayload(); err != nil {
-			log.Print(err)
+			log.Print(formatDesktopError(err))
 			os.Exit(1)
 		}
 		return
@@ -575,15 +576,15 @@ func main() {
 	tray.OnRightClick(showSettings)
 
 	if _, err := api.setAutostart(store.get().Autostart); err != nil {
-		log.Printf("sync autostart: %v", err)
+		log.Printf("sync autostart: %v", formatDesktopError(err))
 	}
 	if err := api.sleep.set(store.get().PreventSleep); err != nil {
-		log.Printf("enable sleep prevention: %v", err)
+		log.Printf("enable sleep prevention: %v", formatDesktopError(err))
 	}
 
 	api.scheduleDragOverlay()
 
 	if err := app.Run(); err != nil {
-		log.Fatal(err)
+		log.Fatal(formatDesktopError(err))
 	}
 }

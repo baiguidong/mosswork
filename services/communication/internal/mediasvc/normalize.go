@@ -6,11 +6,12 @@ package mediasvc
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+
+	"github.com/pkg/errors"
 )
 
 // exifOrientation returns the EXIF Orientation tag (0x0112, values 1..8) or
@@ -101,7 +102,7 @@ func exifOrientation(data []byte) int {
 func normalizeImage(data []byte, mime string) ([]byte, error) {
 	img, err := decodeFull(data, mime)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	o := exifOrientation(data)
 	if o <= 1 {
@@ -113,14 +114,14 @@ func normalizeImage(data []byte, mime string) ([]byte, error) {
 	switch mime {
 	case "image/jpeg":
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 	case "image/png":
 		if err := png.Encode(&buf, img); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 	default:
-		return nil, fmt.Errorf("not normalizable: %s", mime)
+		return nil, errors.Errorf("not normalizable: %s", mime)
 	}
 	return buf.Bytes(), nil
 }

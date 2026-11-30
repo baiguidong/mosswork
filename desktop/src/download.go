@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 func launchReady(root string) bool {
@@ -45,7 +47,7 @@ func ensurePortable(locale Locale, status func(string)) error {
 		}
 		status(desktopText(locale, copyStatusBackupDatabase, bundledVersion))
 		if _, err := backupSQLiteBeforeUpgrade(root, currentVersion, bundledVersion); err != nil {
-			return fmt.Errorf("%s: %w", desktopText(locale, copyErrorBackupFailed), err)
+			return errors.Wrapf(err, "%s", desktopText(locale, copyErrorBackupFailed))
 		}
 		status(desktopText(locale, copyStatusUpdatingRuntime))
 	} else {
@@ -56,13 +58,13 @@ func ensurePortable(locale Locale, status func(string)) error {
 			status(desktopText(locale, copyStatusUpdateFailedKeep))
 			return nil
 		}
-		return err
+		return errors.WithStack(err)
 	}
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", root).Run()
 	}
 	if !launchReady(root) {
-		return fmt.Errorf("portable extract missing launch.py or python under %s", root)
+		return errors.Errorf("portable extract missing launch.py or python under %s", root)
 	}
 	return nil
 }
@@ -73,11 +75,11 @@ func replacePortable(root string) error {
 	_ = os.RemoveAll(next)
 	if err := extractPortable(next); err != nil {
 		_ = os.RemoveAll(next)
-		return err
+		return errors.WithStack(err)
 	}
 	if !launchReady(next) {
 		_ = os.RemoveAll(next)
-		return fmt.Errorf("portable extract missing launch.py or python under %s", next)
+		return errors.Errorf("portable extract missing launch.py or python under %s", next)
 	}
 
 	_ = os.RemoveAll(previous)
@@ -85,7 +87,7 @@ func replacePortable(root string) error {
 	if _, err := os.Stat(root); err == nil {
 		if err := os.Rename(root, previous); err != nil {
 			_ = os.RemoveAll(next)
-			return err
+			return errors.WithStack(err)
 		}
 		hadCurrent = true
 	}
@@ -93,7 +95,7 @@ func replacePortable(root string) error {
 		if hadCurrent {
 			_ = os.Rename(previous, root)
 		}
-		return err
+		return errors.WithStack(err)
 	}
 	_ = os.RemoveAll(previous)
 	return nil
@@ -134,17 +136,17 @@ func bundledPortableVersion() (string, error) {
 	if os.Getenv("MOSSWORK_DESKTOP_PORTABLE_ZIP") == "" && len(embeddedPortable) > 0 {
 		reader, err := zip.NewReader(bytes.NewReader(embeddedPortable), int64(len(embeddedPortable)))
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		return versionFromZip(reader.File)
 	}
 	zipPath, err := bundledPortableZip()
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	defer reader.Close()
 	return versionFromZip(reader.File)
@@ -155,7 +157,7 @@ func versionFromZip(files []*zip.File) (string, error) {
 		return filepath.Base(filepath.FromSlash(name)) == "VERSION.txt"
 	}, versionFromText)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if fromFile != "" {
 		return fromFile, nil
@@ -174,15 +176,15 @@ func zipEntryVersion(files []*zip.File, match func(string) bool, parse func(stri
 		}
 		reader, err := file.Open()
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		data, readErr := io.ReadAll(reader)
 		closeErr := reader.Close()
 		if readErr != nil {
-			return "", readErr
+			return "", errors.WithStack(readErr)
 		}
 		if closeErr != nil {
-			return "", closeErr
+			return "", errors.WithStack(closeErr)
 		}
 		value := parse(string(data))
 		if value == "" {
@@ -218,30 +220,30 @@ func extractPortable(root string) error {
 	if os.Getenv("MOSSWORK_DESKTOP_PORTABLE_ZIP") != "" {
 		zipPath, err := bundledPortableZip()
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
-		return unzipGreen(zipPath, root)
+		return errors.WithStack(unzipGreen(zipPath, root))
 	}
 	if len(embeddedPortable) > 0 {
-		return unzipGreenBytes(embeddedPortable, root)
+		return errors.WithStack(unzipGreenBytes(embeddedPortable, root))
 	}
 	zipPath, err := bundledPortableZip()
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return unzipGreen(zipPath, root)
+	return errors.WithStack(unzipGreen(zipPath, root))
 }
 
 func bundledPortableZip() (string, error) {
 	if override := os.Getenv("MOSSWORK_DESKTOP_PORTABLE_ZIP"); override != "" {
 		if _, err := os.Stat(override); err != nil {
-			return "", fmt.Errorf("bundled portable package: %w", err)
+			return "", errors.Wrapf(err, "bundled portable package")
 		}
 		return override, nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	dir := filepath.Dir(exe)
 	plat := greenPlat()
@@ -262,30 +264,30 @@ func bundledPortableZip() (string, error) {
 			return matches[len(matches)-1], nil
 		}
 	}
-	return "", fmt.Errorf("bundled portable package %s not found beside application", legacy)
+	return "", errors.Errorf("bundled portable package %s not found beside application", legacy)
 }
 
 func unzipGreen(zipPath, dest string) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer r.Close()
-	return unzipGreenFiles(r.File, dest)
+	return errors.WithStack(unzipGreenFiles(r.File, dest))
 }
 
 func unzipGreenBytes(data []byte, dest string) error {
 	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return unzipGreenFiles(r.File, dest)
+	return errors.WithStack(unzipGreenFiles(r.File, dest))
 }
 
 func unzipGreenFiles(files []*zip.File, dest string) error {
 	_ = os.RemoveAll(dest)
 	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	// Zip root is mosswork-<plat>/… — strip that prefix.
 	for _, f := range files {
@@ -300,49 +302,49 @@ func unzipGreenFiles(files []*zip.File, dest string) error {
 		}
 		target := filepath.Join(dest, filepath.FromSlash(rel))
 		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) && target != filepath.Clean(dest) {
-			return fmt.Errorf("illegal zip path %s", name)
+			return errors.Errorf("illegal zip path %s", name)
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			continue
 		}
 		if f.Mode()&os.ModeSymlink != 0 {
 			rc, err := f.Open()
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			linkTarget, err := io.ReadAll(rc)
 			rc.Close()
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if err := os.Symlink(string(linkTarget), target); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
 			rc.Close()
-			return err
+			return errors.WithStack(err)
 		}
 		_, err = io.Copy(out, rc)
 		out.Close()
 		rc.Close()
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 	}
 	return nil
@@ -368,7 +370,7 @@ func waitHealth(locale Locale, base string, timeout time.Duration) error {
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
-	return formatHealthWaitError(locale, base, timeout, lastErr, lastStatus)
+	return errors.WithStack(formatHealthWaitError(locale, base, timeout, lastErr, lastStatus))
 }
 
 func formatWaitDuration(locale Locale, d time.Duration) string {
@@ -398,10 +400,10 @@ func formatHealthWaitError(locale Locale, base string, timeout time.Duration, la
 	wait := formatWaitDuration(locale, timeout)
 	switch {
 	case lastStatus >= 500:
-		return fmt.Errorf("%s", desktopText(locale, copyHealthNotReady5xx, wait, addr))
+		return errors.Errorf("%s", desktopText(locale, copyHealthNotReady5xx, wait, addr))
 	case lastErr != nil:
-		return fmt.Errorf("%s", desktopText(locale, copyHealthNotReadyConnect, wait, addr))
+		return errors.Errorf("%s", desktopText(locale, copyHealthNotReadyConnect, wait, addr))
 	default:
-		return fmt.Errorf("%s", desktopText(locale, copyHealthNotReady, wait, addr))
+		return errors.Errorf("%s", desktopText(locale, copyHealthNotReady, wait, addr))
 	}
 }
