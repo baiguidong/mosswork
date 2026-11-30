@@ -127,6 +127,9 @@ func (s *Source) validate(release *updater.Release) error {
 		return errors.New("invalid native desktop update artifact")
 	}
 	expected := fmt.Sprintf("mosswork-company-%s-%s-%s-update.%s", target.ArtifactPlatform, artifact.Arch, release.Version, target.Extension)
+	if release.Metadata["package"] == "enterprise-zip" && s.origin.Path == ServerFeedPath {
+		expected = fmt.Sprintf("mosswork-company-%s-%s-%s.zip", target.ArtifactPlatform, artifact.Arch, release.Version)
+	}
 	if artifact.Filename != expected {
 		return errors.New("update must contain the complete native client; installers are not executable updates")
 	}

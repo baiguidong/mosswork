@@ -58,6 +58,8 @@ OutFile "${INSTALLER_OUTFILE}"
 !endif
 ShowInstDetails show
 
+Var StageUpdate
+
 Function .onInit
     IfSilent skipLang
     !insertmacro MUI_LANGDLL_DISPLAY
@@ -66,13 +68,23 @@ Function .onInit
 FunctionEnd
 
 Section
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/MOSSWORKSTAGE" $R1
+    IfErrors fullInstall
+    StrCpy $StageUpdate "stage"
+    Goto writeClient
+    fullInstall:
+    StrCpy $StageUpdate ""
     !insertmacro wails.setShellContext
 
     !insertmacro wails.webview2runtime
 
+    writeClient:
     SetOutPath $INSTDIR
 
     !insertmacro wails.files
+    StrCmp $StageUpdate "stage" done
     !ifdef MOSSWORK_COMPANY_RUNTIME_ZIP
         File "/oname=${MOSSWORK_COMPANY_RUNTIME_NAME}" "${MOSSWORK_COMPANY_RUNTIME_ZIP}"
     !endif
@@ -87,6 +99,7 @@ Section
     !insertmacro wails.associateCustomProtocols
 
     !insertmacro wails.writeUninstaller
+    done:
 SectionEnd
 
 Section "uninstall"

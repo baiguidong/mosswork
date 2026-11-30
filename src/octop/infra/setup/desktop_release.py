@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import os
 import re
 import zipfile
 from collections.abc import Buffer, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +45,36 @@ def update_payload(config: MossworkConfig, home: Path, version: str, filename: s
 def update_manifest(config: MossworkConfig, home: Path, version: str) -> dict[str, Any]:
     if not re.fullmatch(STABLE, version):
         raise MossworkError.localized(ErrorCode.DESKTOP_UPDATE_NOT_PUBLISHED)
+    source = home / Path(config.enterprise_release_source).expanduser()
+    if all(
+        (source / name.format(version=version)).is_file() for name in INSTALLER_FILENAMES.values()
+    ):
+        artifacts = []
+        for platform, arch in (("windows", "amd64"), ("macos", "arm64")):
+            installer = installer_path(config, home, version, platform)
+            stat = installer.stat()
+            size, digest = _zip_digest(
+                installer, config.company_url or "", stat.st_mtime_ns, stat.st_size, stat.st_ino
+            )
+            filename = installer.stem + ".zip"
+            artifacts.append(
+                {
+                    "platform": "darwin" if platform == "macos" else "windows",
+                    "arch": arch,
+                    "filename": filename,
+                    "size": size,
+                    "digestAlgo": "sha256",
+                    "digest": digest,
+                    "url": f"../releases/v{version}/{filename}",
+                }
+            )
+        return {
+            "schemaVersion": 1,
+            "channel": "stable",
+            "version": version,
+            "metadata": {"distribution": "mosswork-company", "package": "enterprise-zip"},
+            "artifacts": artifacts,
+        }
     try:
         path = _release_file(config, home, f"desktop-update-{version}.json")
         with path.open("rb") as source:
@@ -89,14 +122,14 @@ def configured_installer(path: Path, origin: str) -> Iterator[bytes]:
     windows = path.suffix == ".exe"
     entry = "Install.cmd" if windows else "Install.command"
     launcher = (Path(__file__).with_name("client_installer") / entry).read_text(encoding="utf-8")
-    info = zipfile.ZipInfo(entry)
+    info = zipfile.ZipInfo(f"mosswork-install/{entry}")
     info.create_system = 3
     info.external_attr = 0o100755 << 16
     output = _ZipOutput()
     with path.open("rb") as source, zipfile.ZipFile(output, "w") as archive:
         archive.writestr(info, launcher.replace("\n", "\r\n") if windows else launcher)
-        archive.writestr("payload/server-url.txt", origin + "\n")
-        native = zipfile.ZipInfo(f"payload/mosswork{path.suffix}")
+        archive.writestr(zipfile.ZipInfo("mosswork-install/payload/server-url.txt"), origin + "\n")
+        native = zipfile.ZipInfo(f"mosswork-install/payload/mosswork{path.suffix}")
         native.file_size = os.fstat(source.fileno()).st_size
         with archive.open(native, "w") as payload:
             yield output.drain()
@@ -104,3 +137,16 @@ def configured_installer(path: Path, origin: str) -> Iterator[bytes]:
                 payload.write(chunk)
                 yield output.drain()
     yield output.drain()
+
+
+@lru_cache(maxsize=12)
+def _zip_digest(
+    path: Path, origin: str, mtime_ns: int, file_size: int, inode: int
+) -> tuple[int, str]:
+    """Reuse the digest until the installed file or deployment address changes."""
+    digest = hashlib.sha256()
+    size = 0
+    for chunk in configured_installer(path, origin):
+        digest.update(chunk)
+        size += len(chunk)
+    return size, base64.b64encode(digest.digest()).decode("ascii")

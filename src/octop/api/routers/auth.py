@@ -131,16 +131,14 @@ def client_download(
     if version is not None and version != __version__:
         raise MossworkError.localized(ErrorCode.NOT_FOUND)
     path = installer_path(server.services.config, server.paths.root, __version__, platform)
-    if origin := server.services.config.company_url:
-        return StreamingResponse(
-            configured_installer(path, origin),
-            media_type="application/zip",
-            headers={
-                "Content-Disposition": f'attachment; filename="{path.stem}.zip"',
-                "Cache-Control": "no-store",
-            },
-        )
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+    return StreamingResponse(
+        configured_installer(path, server.services.config.company_url or ""),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{path.stem}.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get(

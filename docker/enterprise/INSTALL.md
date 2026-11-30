@@ -1,6 +1,6 @@
 # moss-server 镜像部署
 
-服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。正式版本还包含对应的完整更新包和更新清单。员工从内网登录页下载完整安装包，桌面客户端也从当前连接的服务端检查和下载更新。
+服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。服务端使用同一份企业 ZIP 提供首次安装和自动更新。员工从内网登录页下载完整安装包，桌面客户端也从当前连接的服务端检查和下载更新。
 
 ## 客户端默认服务器地址
 
@@ -10,13 +10,13 @@
 MOSSWORK_COMPANY_URL=https://ai.example.com/
 ```
 
-首次部署前可编辑部署包中的 `.env`。已有实例修改安装目录中的 `.env` 后，运行 `sudo bash /opt/moss-server/start.sh` 重新载入容器配置。员工在登录页下载企业安装 ZIP，完整解压后运行 `Install.cmd`（Windows）或 `Install.command`（macOS），按原生安装提示完成安装。下次打开客户端即可登录。地址留空或省略时，登录页提供原始 EXE 和 DMG，客户端沿用现有默认地址。修改服务端配置后，请下载新包以取得新地址。
+首次部署前可编辑部署包中的 `.env`。已有实例修改安装目录中的 `.env` 后，运行 `sudo bash /opt/moss-server/start.sh` 重新载入容器配置。员工在登录页下载企业安装 ZIP，完整解压后运行 `Install.cmd`（Windows）或 `Install.command`（macOS），按原生安装提示完成安装。下次打开客户端即可登录。地址留空或省略时，安装入口沿用客户端默认地址。修改服务端配置后，请下载新包以取得新地址。
 
 ## 私有客户端发行源
 
-企业 Compose 默认使用 `MOSSWORK_DESKTOP_UPDATE_SOURCE=local`。服务端从 `MOSSWORK_HOME/desktop-clients` 读取与自身版本匹配的安装包及更新清单，更新包也从该目录提供。缺少本地清单时客户端显示暂无可用更新。选择 `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` 可使用官方稳定更新源，登录页仍提供本地安装包。
+企业 Compose 默认使用 `MOSSWORK_DESKTOP_UPDATE_SOURCE=local`。服务端从 `MOSSWORK_HOME/desktop-clients` 读取与自身版本匹配的原生安装包，并根据当前地址生成 ZIP 和 SHA-256 更新清单。缺少本地清单时客户端显示暂无可用更新。选择 `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` 可使用官方稳定更新源，登录页仍提供本地安装包。
 
-可通过 `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` 指定容器内的其他发行目录。将文件放到该目录或挂载为只读。自备发行文件时，将两个安装包和两个完整更新包放在同一目录，用 `tools/desktop_update_manifest.py --directory <目录> --tag v<版本>` 生成清单，再将 `desktop-update.json` 命名为 `desktop-update-<版本>.json`。
+可通过 `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` 指定容器内的其他发行目录。将文件放到该目录或挂载为只读。自备发行文件时，将对应版本的 Windows EXE 和 macOS DMG 放在同一目录。
 
 ## 一键安装
 
@@ -41,7 +41,7 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
   sudo bash -s -- --install-dir /srv/moss-server --bind 127.0.0.1 --port 8088
 ```
 
-在线安装按主机架构下载部署包与镜像包，并下载校验清单中列出的客户端更新归档。安装器校验所有下载归档的 SHA-256。部署包含同版本的 Windows 和 macOS 安装包，独立的 `mosswork-client-updates-<tag>.tar.gz` 包含完整更新文件和清单。安装器通过 `docker load` 导入镜像，生成数据库密码和通信密钥，执行迁移、创建首个管理员，并等待服务健康。脚本只需 shell 工具和 Docker。初始凭据只写入权限为 `0600` 的文件：
+在线安装按主机架构下载部署包与镜像包，并下载校验清单中列出的客户端更新归档。安装器校验所有下载归档的 SHA-256。`mosswork-client-updates-<tag>.tar.gz` 内含同版本的 Windows 和 macOS 安装包各一份。安装器通过 `docker load` 导入镜像，生成数据库密码和通信密钥，执行迁移、创建首个管理员，并等待服务健康。脚本只需 shell 工具和 Docker。初始凭据只写入权限为 `0600` 的文件：
 
 ```sh
 sudo cat /opt/moss-server/initial-admin.json
@@ -117,7 +117,7 @@ Release 提供 `moss-server-images-<tag>-linux-amd64.tar.gz`，包含 `moss-serv
 
 ## 离线安装与本地镜像
 
-将同一 Release 的 `install-moss-server.sh`、部署包、amd64 镜像包及 `SHA256SUMS.txt` 提前复制到 Linux amd64 服务器，例如 `/srv/moss-server-release`。如果校验清单列出了客户端更新归档，也将它复制到同一目录。进入该目录执行离线安装：
+将同一 Release 的 `install-moss-server.sh`、部署包、amd64 镜像包及 `SHA256SUMS.txt` 提前复制到 Linux amd64 服务器，例如 `/srv/moss-server-release`。再将第五个文件 `mosswork-client-updates-<tag>.tar.gz` 复制到同一目录。0.0.13 客户端首次迁移到此格式时，从登录页手动安装一次。进入该目录执行离线安装：
 
 ```sh
 cd /srv/moss-server-release

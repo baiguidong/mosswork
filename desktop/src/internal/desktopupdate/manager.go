@@ -27,12 +27,14 @@ type Status struct {
 // Manager serializes discovery, staging and restart around the framework's
 // state machine. It never installs an update merely because one was found.
 type Manager struct {
-	operation sync.Mutex
-	mu        sync.Mutex
-	engine    *updater.Updater
-	status    Status
-	quit      func()
-	changed   func()
+	operation  sync.Mutex
+	mu         sync.Mutex
+	engine     *updater.Updater
+	status     Status
+	quit       func()
+	changed    func()
+	enterprise bool
+	prepared   bool
 }
 
 func New(version string, provider updater.Provider, quit, changed func()) (*Manager, error) {
@@ -68,7 +70,9 @@ func (m *Manager) Check(ctx context.Context) error {
 	m.mu.Lock()
 	m.status.LatestVersion, m.status.Written, m.status.Total = "", 0, 0
 	m.mu.Unlock()
-	_, err := m.engine.Check(ctx)
+	release, err := m.engine.Check(ctx)
+	m.enterprise = err == nil && release != nil && release.Metadata["package"] == "enterprise-zip"
+	m.prepared = false
 	return err
 }
 
@@ -105,6 +109,17 @@ func (m *Manager) Restart(ctx context.Context, guard func() error) error {
 	if err != nil {
 		m.fail("location", err)
 		return err
+	}
+	if m.enterprise && !m.prepared {
+		staged := m.engine.DownloadedPath()
+		if filepath.Base(staged) != "mosswork-install" {
+			return errors.New("unexpected enterprise installer directory")
+		}
+		if err = prepareEnterpriseUpdate(ctx, staged); err != nil {
+			m.fail("install", err)
+			return err
+		}
+		m.prepared = true
 	}
 	if err = m.engine.Restart(ctx); err != nil {
 		m.fail("install", err)

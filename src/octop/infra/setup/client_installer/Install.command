@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")"
 test -s payload/mosswork.dmg
+if [ ! -s payload/server-url.txt ] || [ -z "$(cat payload/server-url.txt)" ]; then
+    exec open ./payload/mosswork.dmg
+fi
 settings_dir=${MOSSWORK_HOME:-"$HOME/.mosswork"}
 umask 077
 mkdir -p "$settings_dir"

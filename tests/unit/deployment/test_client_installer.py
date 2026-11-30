@@ -41,7 +41,7 @@ def test_installer_sets_company_and_preserves_unrelated_preferences(tmp_path):
         command = ["cmd.exe", "/d", "/c", "Install.cmd"]
     else:
         subprocess.run(["ditto", "-x", "-k", bundle, extracted], check=True)
-        command = [str(extracted / "Install.command")]
+        command = [str(extracted / "mosswork-install" / "Install.command")]
 
     settings = profile / "desktop-settings.json"
     for saved in (None, "https://previous.example.test", origin):
@@ -59,7 +59,7 @@ def test_installer_sets_company_and_preserves_unrelated_preferences(tmp_path):
             )
         subprocess.run(
             command,
-            cwd=extracted,
+            cwd=extracted / "mosswork-install",
             env=env,
             check=True,
             timeout=30,
