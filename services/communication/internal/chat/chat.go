@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/deps"
@@ -61,7 +61,7 @@ func dmView(ctx context.Context, q queryable, convID string) (lo, hi string, sta
 		return "", "", "", false, nil
 	}
 	if err != nil {
-		return "", "", "", false, httpx.ErrStorage
+		return "", "", "", false, errors.WithStack(httpx.ErrStorage)
 	}
 	return lo, hi, status, true, nil
 }
@@ -77,7 +77,7 @@ func convKind(ctx context.Context, q queryable, convID string) (kind, status str
 		return "", "", false, nil
 	}
 	if err != nil {
-		return "", "", false, httpx.ErrStorage
+		return "", "", false, errors.WithStack(httpx.ErrStorage)
 	}
 	return kind, status, true, nil
 }
@@ -90,7 +90,7 @@ func groupRole(ctx context.Context, q queryable, convID, user string) (role stri
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, httpx.ErrStorage
+		return "", false, errors.WithStack(httpx.ErrStorage)
 	}
 	return role, mu != nil && mu.After(time.Now()), nil
 }
@@ -99,7 +99,7 @@ func groupRole(ctx context.Context, q queryable, convID, user string) (role stri
 func groupEverMember(ctx context.Context, q queryable, convID, user string) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM member_epochs WHERE conversation_id=$1 AND user_id=$2)`, convID, user).Scan(&ok)
-	return ok, err
+	return ok, errors.WithStack(err)
 }
 
 // memberCheck is the unified membership gate for conversation endpoints.
@@ -107,13 +107,13 @@ func groupEverMember(ctx context.Context, q queryable, convID, user string) (boo
 func memberCheck(ctx context.Context, q queryable, convID, user string) (kind, status, lo, hi string, isMember, active bool, err error) {
 	kind, status, found, err := convKind(ctx, q, convID)
 	if err != nil || !found {
-		return kind, status, "", "", false, false, err
+		return kind, status, "", "", false, false, errors.WithStack(err)
 	}
 	switch kind {
 	case "private":
 		plo, phi, pstatus, pfound, perr := dmView(ctx, q, convID)
 		if perr != nil {
-			return kind, status, "", "", false, false, perr
+			return kind, status, "", "", false, false, errors.WithStack(perr)
 		}
 		if !pfound {
 			return kind, status, "", "", false, false, nil
@@ -122,11 +122,11 @@ func memberCheck(ctx context.Context, q queryable, convID, user string) (kind, s
 	default:
 		role, _, gerr := groupRole(ctx, q, convID, user)
 		if gerr != nil {
-			return kind, status, "", "", false, false, gerr
+			return kind, status, "", "", false, false, errors.WithStack(gerr)
 		}
 		ever, eerr := groupEverMember(ctx, q, convID, user)
 		if eerr != nil {
-			return kind, status, "", "", false, false, eerr
+			return kind, status, "", "", false, false, errors.WithStack(eerr)
 		}
 		return kind, status, "", "", ever, role != "" && status == "active", nil
 	}
@@ -141,14 +141,14 @@ func membersOf(ctx context.Context, q interface {
 	}
 	rows, err := q.Query(ctx, `SELECT user_id FROM member_epochs WHERE conversation_id=$1 AND left_at IS NULL`, convID)
 	if err != nil {
-		return nil, httpx.ErrStorage
+		return nil, errors.WithStack(httpx.ErrStorage)
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var u string
 		if err := rows.Scan(&u); err != nil {
-			return nil, httpx.ErrStorage
+			return nil, errors.WithStack(httpx.ErrStorage)
 		}
 		out = append(out, u)
 	}
@@ -168,18 +168,18 @@ func recallRecipients(ctx context.Context, tx pgx.Tx, kind, lo, hi, convID strin
 		  AND $2 > COALESCE(st.cleared_through_seq,0)
 		ORDER BY me.user_id`, convID, seq)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var user string
 		if err := rows.Scan(&user); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		out = append(out, user)
 	}
-	return out, rows.Err()
+	return out, errors.WithStack(rows.Err())
 }
 
 func seqStr(v int64) string { return strconv.FormatInt(v, 10) }
@@ -206,13 +206,13 @@ func (s *Service) handleDirectCreate(w http.ResponseWriter, r *http.Request) {
 	var out map[string]any
 	err := s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		if err := store.LockFriendPair(r.Context(), tx, a.UserID, req.PeerUserID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if !policy.CanCommunicate(r.Context(), tx, a.UserID, req.PeerUserID) {
-			return httpx.ErrForbidden.WithMessage("仅同部门的启用账号可以发起私聊")
+			return errors.WithStack(httpx.ErrForbidden.WithMessage("仅同部门的启用账号可以发起私聊"))
 		}
 		lo, hi := a.UserID, req.PeerUserID
 		if hi < lo {
@@ -229,29 +229,29 @@ func (s *Service) handleDirectCreate(w http.ResponseWriter, r *http.Request) {
 			}
 			// reactivate historical conversation (spec: history preserved)
 			if _, err := tx.Exec(r.Context(), `UPDATE conversations SET status='active', updated_at=now() WHERE id=$1`, convID); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			out = map[string]any{"conversation_id": convID, "type": "private", "peer_user_id": req.PeerUserID, "created": false, "reactivated": true}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		convID = idgen.New("conv")
 		if _, err := tx.Exec(r.Context(), `INSERT INTO conversations(id, type, created_by) VALUES($1,'private',$2)`, convID, a.UserID); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO direct_pairs(conversation_id, user_low, user_high) VALUES($1,$2,$3)`, convID, lo, hi); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		for _, u := range []string{lo, hi} {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO conversation_user_state(id, conversation_id, user_id)
 				VALUES($1,$2,$3) ON CONFLICT (conversation_id, user_id) DO NOTHING`, idgen.New("cus"), convID, u); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			if _, err := store.EmitSync(r.Context(), tx, u, "conversation.created", convID, 0,
 				map[string]any{"conversation_id": convID, "type": "private", "peer_user_id": peerOf(u, lo, hi)}); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		out = map[string]any{"conversation_id": convID, "type": "private", "peer_user_id": req.PeerUserID, "created": true}
@@ -493,7 +493,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	)
 	err := s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		// 1) idempotent replay BEFORE permission checks
 		if req.ClientMessageID != "" {
@@ -507,7 +507,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 				Scan(&msgID, &msgConv, &seq, &created, &storedDigest)
 			if err == nil {
 				if hex.EncodeToString(storedDigest) != digest {
-					return httpx.ErrIdemConflict
+					return errors.WithStack(httpx.ErrIdemConflict)
 				}
 				out = map[string]any{"message_id": msgID, "conversation_id": msgConv, "seq": seqStr(seq),
 					"created_at": created.UTC().Format(time.RFC3339), "replayed": true}
@@ -515,59 +515,59 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 		}
 		// 2) conversation access + send permission
 		kind, status, lo, hi, isMember, active, err := memberCheck(r.Context(), tx, convID, a.UserID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if !found(kind) {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		if !isMember {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		var members []string
 		if kind == "private" {
 			if err := store.LockFriendPair(r.Context(), tx, lo, hi); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if !active {
-				return httpx.ErrInvalidState.WithMessage("会话不可用")
+				return errors.WithStack(httpx.ErrInvalidState.WithMessage("会话不可用"))
 			}
 			if !policy.CanCommunicate(r.Context(), tx, lo, hi) || policy.AreBlocked(r.Context(), tx, lo, hi) {
-				return httpx.ErrSendNotAllowed
+				return errors.WithStack(httpx.ErrSendNotAllowed)
 			}
 			members = []string{lo, hi}
 		} else {
 			if _, err := tx.Exec(r.Context(), `SELECT last_seq FROM conversations WHERE id=$1 FOR UPDATE`, convID); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			role, mutedNow, err := groupRole(r.Context(), tx, convID, a.UserID)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if status != "active" {
-				return httpx.ErrInvalidState.WithMessage("群已解散")
+				return errors.WithStack(httpx.ErrInvalidState.WithMessage("群已解散"))
 			}
 			if role == "" {
-				return httpx.ErrSendNotAllowed.WithMessage("需要当前群成员身份")
+				return errors.WithStack(httpx.ErrSendNotAllowed.WithMessage("需要当前群成员身份"))
 			}
 			var muteAll bool
 			if err := tx.QueryRow(r.Context(), `SELECT mute_all FROM group_settings WHERE conversation_id=$1`, convID).Scan(&muteAll); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			if (role == "member" && muteAll) || (role != "owner" && mutedNow) {
-				return httpx.ErrSendNotAllowed.WithMessage("禁言中")
+				return errors.WithStack(httpx.ErrSendNotAllowed.WithMessage("禁言中"))
 			}
 			if req.MentionAll && role == "member" && !reqIsOwnerLike(role) {
-				return httpx.ErrForbidden.WithMessage("仅群主/管理员可@全体")
+				return errors.WithStack(httpx.ErrForbidden.WithMessage("仅群主/管理员可@全体"))
 			}
 			members, err = membersOf(r.Context(), tx, kind, lo, hi, convID)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			for _, m := range req.MentionUserIDs {
 				ok := false
@@ -578,7 +578,7 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if !ok {
-					return httpx.ErrInvalidRequest.WithMessage("@ 目标需为当前群成员")
+					return errors.WithStack(httpx.ErrInvalidRequest.WithMessage("@ 目标需为当前群成员"))
 				}
 			}
 		}
@@ -592,29 +592,29 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 			assets[i] = strings.TrimSpace(assets[i])
 		}
 		if len(assets) > s.D.Cfg.Limits.MaxImagesPerMessage {
-			return httpx.ErrInvalidRequest.WithMessage("单条消息附件数量超出上限")
+			return errors.WithStack(httpx.ErrInvalidRequest.WithMessage("单条消息附件数量超出上限"))
 		}
 		mType := "text"
 		if len(assets) > 0 {
 			mType = "image"
 			if len([]rune(text)) > s.D.Cfg.Limits.MaxImageCaption {
-				return httpx.ErrInvalidRequest.WithMessage("附件说明文字过长")
+				return errors.WithStack(httpx.ErrInvalidRequest.WithMessage("附件说明文字过长"))
 			}
 		} else if len([]rune(text)) == 0 || len([]rune(text)) > s.D.Cfg.Limits.MaxTextChars {
-			return httpx.ErrInvalidRequest.WithMessage("文本为空或超过长度上限")
+			return errors.WithStack(httpx.ErrInvalidRequest.WithMessage("文本为空或超过长度上限"))
 		}
 		if len(assets) > 0 {
 			if _, err := store.LockAssets(r.Context(), tx, assets); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			var n int
 			if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM media_assets WHERE id = ANY($1) AND owner_id=$2 AND state='ready'`,
 				pq(assets), a.UserID).Scan(&n); err != nil || n != len(assets) {
-				return httpx.ErrNotFound.WithMessage("存在无效或未就绪的附件资源")
+				return errors.WithStack(httpx.ErrNotFound.WithMessage("存在无效或未就绪的附件资源"))
 			}
 			mType, err = attachmentType(r.Context(), tx, assets)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		// reply must be visible to sender in the same conversation
@@ -623,22 +623,22 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 			var rseq int64
 			err := tx.QueryRow(r.Context(), `SELECT conversation_id, seq FROM messages WHERE id=$1`, req.ReplyTo).Scan(&rc, &rseq)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return httpx.ErrNotFound.WithMessage("引用消息不存在")
+				return errors.WithStack(httpx.ErrNotFound.WithMessage("引用消息不存在"))
 			}
 			if err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			if rc != convID || !s.visibleTo(r.Context(), tx, convID, a.UserID, kind, rseq) {
-				return httpx.ErrForbidden.WithMessage("无权引用该消息")
+				return errors.WithStack(httpx.ErrForbidden.WithMessage("无权引用该消息"))
 			}
 		}
 		// 4) append message
 		if _, err := tx.Exec(r.Context(), `SELECT last_seq FROM conversations WHERE id=$1 FOR UPDATE`, convID); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		seq, err := store.NextSeq(r.Context(), tx, convID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		msgID := idgen.New("msg")
 		var textArg any
@@ -656,17 +656,17 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `INSERT INTO messages(id, conversation_id, seq, sender_id, client_message_id, type, text, reply_to_message_id, mentions, mention_all)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, msgID, convID, seq, a.UserID, req.ClientMessageID, mType, textArg, replyArg, mentions, req.MentionAll); err != nil {
 			if isUnique(err, "messages_sender_idem_idx") {
-				return httpx.ErrIdemConflict
+				return errors.WithStack(httpx.ErrIdemConflict)
 			}
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		for i, as := range assets {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO message_attachments(id, message_id, asset_id, position) VALUES($1,$2,$3,$4)`,
 				idgen.New("att"), msgID, as, i); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			if _, err := tx.Exec(r.Context(), `UPDATE media_assets SET delete_after=NULL WHERE id=$1`, as); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 		}
 		result := map[string]any{"message_id": msgID, "conversation_id": convID, "seq": seqStr(seq),
@@ -676,24 +676,24 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO message_receipts(id, sender_id, client_message_id, content_digest, result)
 				VALUES($1,$2,$3,$4,$5) ON CONFLICT (sender_id, client_message_id) DO NOTHING`,
 				idgen.New("rcp"), a.UserID, req.ClientMessageID, digestBytes(digest), rawRes); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 		}
 		for _, u := range members {
 			if u == a.UserID {
 				if _, err := tx.Exec(r.Context(), `UPDATE conversation_user_state SET last_read_seq=$3, hidden_at_seq=NULL, updated_at=now()
 					WHERE conversation_id=$1 AND user_id=$2`, convID, u, seq); err != nil {
-					return httpx.ErrStorage
+					return errors.WithStack(httpx.ErrStorage)
 				}
 			}
 			if _, err := store.EmitSync(r.Context(), tx, u, "message.new", msgID, seq,
 				map[string]any{"conversation_id": convID, "message_id": msgID, "seq": seqStr(seq)}); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE conversations SET last_seq=$2, updated_at=now() WHERE id=$1`, convID, seq); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		out = result
 		wakeUsers = members
@@ -875,14 +875,14 @@ func (s *Service) handleRead(w http.ResponseWriter, r *http.Request) {
 	var actualRead int64
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		_, _, _, _, member, _, e := memberCheck(r.Context(), tx, convID, a.UserID)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if !member {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		_, e = tx.Exec(r.Context(), `INSERT INTO conversation_user_state(id, conversation_id, user_id, last_read_seq)
 		VALUES($1,$2,$3, LEAST($4, (SELECT CASE WHEN c.type='private' THEN c.last_seq ELSE COALESCE((SELECT MAX(COALESCE(me.visible_through_seq,c.last_seq)) FROM member_epochs me WHERE me.conversation_id=c.id AND me.user_id=$3),0) END FROM conversations c WHERE c.id=$2)))
@@ -890,13 +890,13 @@ func (s *Service) handleRead(w http.ResponseWriter, r *http.Request) {
 		SET last_read_seq = GREATEST(conversation_user_state.last_read_seq, LEAST($4, (SELECT CASE WHEN c.type='private' THEN c.last_seq ELSE COALESCE((SELECT MAX(COALESCE(me.visible_through_seq,c.last_seq)) FROM member_epochs me WHERE me.conversation_id=c.id AND me.user_id=$3),0) END FROM conversations c WHERE c.id=$2))), updated_at=now()`,
 			idgen.New("cus"), convID, a.UserID, n)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if e = tx.QueryRow(r.Context(), `SELECT last_read_seq FROM conversation_user_state WHERE conversation_id=$1 AND user_id=$2`, convID, a.UserID).Scan(&actualRead); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		_, e = store.EmitSync(r.Context(), tx, a.UserID, "conversation.state.changed", convID, 0, map[string]string{"conversation_id": convID, "last_read_seq": seqStr(actualRead)})
-		return e
+		return errors.WithStack(e)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, httpx.ErrStorage)
@@ -949,20 +949,20 @@ func (s *Service) handleState(w http.ResponseWriter, r *http.Request) {
 		"ON CONFLICT (conversation_id, user_id) DO UPDATE SET " + strings.Join(sets, ", ")
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		_, _, _, _, member, _, e := memberCheck(r.Context(), tx, convID, a.UserID)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if !member {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		if _, e = tx.Exec(r.Context(), q, args...); e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		_, e = store.EmitSync(r.Context(), tx, a.UserID, "conversation.state.changed", convID, 0, map[string]string{"conversation_id": convID})
-		return e
+		return errors.WithStack(e)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, httpx.ErrStorage)
@@ -985,24 +985,24 @@ func (s *Service) handleHide(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		_, _, _, _, member, _, e := memberCheck(r.Context(), tx, convID, a.UserID)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if !member {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		_, e = tx.Exec(r.Context(), `INSERT INTO conversation_user_state(id, conversation_id, user_id, hidden_at_seq)
 		VALUES($1,$2,$3, (SELECT last_seq FROM conversations WHERE id=$2))
 		ON CONFLICT (conversation_id, user_id) DO UPDATE SET hidden_at_seq=(SELECT last_seq FROM conversations WHERE id=$2), updated_at=now()`,
 			idgen.New("cus"), convID, a.UserID)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		_, e = store.EmitSync(r.Context(), tx, a.UserID, "conversation.hidden", convID, 0, map[string]string{"conversation_id": convID})
-		return e
+		return errors.WithStack(e)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, err)
@@ -1026,7 +1026,7 @@ func (s *Service) handleClear(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ThroughSeq string `json:"through_seq"`
 	}
-	if err := httpx.DecodeJSON(w, r, &req, 1<<10); err != nil && err != errEOI {
+	if err := httpx.DecodeJSON(w, r, &req, 1<<10); err != nil && !errors.Is(err, errEOI) {
 		httpx.WriteErrorOf(w, r, err)
 		return
 	}
@@ -1041,24 +1041,24 @@ func (s *Service) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		_, _, _, _, member, _, e := memberCheck(r.Context(), tx, convID, a.UserID)
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		if !member {
-			return httpx.ErrForbidden
+			return errors.WithStack(httpx.ErrForbidden)
 		}
 		_, e = tx.Exec(r.Context(), `INSERT INTO conversation_user_state(id, conversation_id, user_id, cleared_through_seq)
 		VALUES($1,$2,$3, LEAST($4, (SELECT last_seq FROM conversations WHERE id=$2)))
 		ON CONFLICT (conversation_id, user_id) DO UPDATE SET cleared_through_seq=GREATEST(conversation_user_state.cleared_through_seq, LEAST($4, (SELECT last_seq FROM conversations WHERE id=$2))), updated_at=now()`,
 			idgen.New("cus"), convID, a.UserID, mapBefore(through))
 		if e != nil {
-			return e
+			return errors.WithStack(e)
 		}
 		_, e = store.EmitSync(r.Context(), tx, a.UserID, "conversation.cleared", convID, 0, map[string]string{"conversation_id": convID})
-		return e
+		return errors.WithStack(e)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, httpx.ErrStorage)
@@ -1105,23 +1105,23 @@ func (s *Service) handleRecall(w http.ResponseWriter, r *http.Request) {
 	var wakeUsers []string
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		tag, err := tx.Exec(r.Context(), `UPDATE messages SET text=NULL, recalled_at=now() WHERE id=$1 AND recalled_at IS NULL`, msgID)
 		if err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		if tag.RowsAffected() == 0 {
-			return httpx.ErrInvalidState.WithMessage("消息已撤回")
+			return errors.WithStack(httpx.ErrInvalidState.WithMessage("消息已撤回"))
 		}
 		targets, err := recallRecipients(r.Context(), tx, kind, lo, hi, convID, seq)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		for _, u := range targets {
 			if _, err := store.EmitSync(r.Context(), tx, u, "message.recall", msgID, seq,
 				map[string]any{"conversation_id": convID, "message_id": msgID}); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		wakeUsers = targets
@@ -1237,7 +1237,7 @@ func sourceConvOf(ctx context.Context, s *Service, msgID string) string {
 func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *sendReq) error {
 	return s.D.Store.Tx(ctx, func(tx pgx.Tx) error {
 		if !policy.Active(ctx, tx, userID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		if req.forwardSourceID != "" {
 			var sourceConv, sourceType string
@@ -1245,33 +1245,33 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 			var recalled bool
 			var sourceText *string
 			if e := tx.QueryRow(ctx, `SELECT conversation_id,type,seq,recalled_at IS NOT NULL,text FROM messages WHERE id=$1`, req.forwardSourceID).Scan(&sourceConv, &sourceType, &sourceSeq, &recalled, &sourceText); e != nil {
-				return httpx.ErrNotFound
+				return errors.WithStack(httpx.ErrNotFound)
 			}
 			kind, _, _, _, member, _, e := memberCheck(ctx, tx, sourceConv, userID)
 			if e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 			if recalled || !member || !s.visibleTo(ctx, tx, sourceConv, userID, kind, sourceSeq) || (sourceType != "text" && sourceType != "image" && sourceType != "file") {
-				return httpx.ErrForbidden
+				return errors.WithStack(httpx.ErrForbidden)
 			}
 			req.Text = sourceText
 			req.AssetIDs = nil
 			rows, e := tx.Query(ctx, `SELECT asset_id FROM message_attachments WHERE message_id=$1 ORDER BY position`, req.forwardSourceID)
 			if e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 			for rows.Next() {
 				var id string
 				if e = rows.Scan(&id); e != nil {
 					rows.Close()
-					return e
+					return errors.WithStack(e)
 				}
 				req.AssetIDs = append(req.AssetIDs, id)
 			}
 			e = rows.Err()
 			rows.Close()
 			if e != nil {
-				return e
+				return errors.WithStack(e)
 			}
 		}
 
@@ -1281,7 +1281,7 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM messages
 				WHERE sender_id=$1 AND client_message_id=$2 AND conversation_id=$3)`,
 				userID, req.ClientMessageID, convID).Scan(&done); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			if done {
 				return nil
@@ -1289,51 +1289,51 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 		}
 		kind, _, lo, hi, _, active, err := memberCheck(ctx, tx, convID, userID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if !active {
-			return httpx.ErrSendNotAllowed
+			return errors.WithStack(httpx.ErrSendNotAllowed)
 		}
 		var members []string
 		if kind == "private" {
 			if err := store.LockFriendPair(ctx, tx, lo, hi); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if !policy.CanCommunicate(ctx, tx, lo, hi) || policy.AreBlocked(ctx, tx, lo, hi) {
-				return httpx.ErrSendNotAllowed
+				return errors.WithStack(httpx.ErrSendNotAllowed)
 			}
 			members = []string{lo, hi}
 		} else {
 			if _, err := tx.Exec(ctx, `SELECT last_seq FROM conversations WHERE id=$1 FOR UPDATE`, convID); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 			role, mutedNow, err := groupRole(ctx, tx, convID, userID)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			var muteAll bool
 			_ = tx.QueryRow(ctx, `SELECT mute_all FROM group_settings WHERE conversation_id=$1`, convID).Scan(&muteAll)
 			if role == "" || (role == "member" && muteAll) || (role != "owner" && mutedNow) {
-				return httpx.ErrSendNotAllowed
+				return errors.WithStack(httpx.ErrSendNotAllowed)
 			}
 			members, err = membersOf(ctx, tx, kind, lo, hi, convID)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		mType := "text"
 		if len(req.AssetIDs) > 0 {
 			mType, err = attachmentType(ctx, tx, req.AssetIDs)
 			if err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		if _, err := tx.Exec(ctx, `SELECT last_seq FROM conversations WHERE id=$1 FOR UPDATE`, convID); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		seq, err := store.NextSeq(ctx, tx, convID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		msgID := idgen.New("msg")
 		text := ""
@@ -1350,7 +1350,7 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO messages(id, conversation_id, seq, sender_id, client_message_id, type, text)
 			VALUES($1,$2,$3,$4,$5,$6,$7)`, msgID, convID, seq, userID, cmArg, mType, textArg); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		for i, as := range req.AssetIDs {
 			// forwarded assets must stay ready; ownership does not move
@@ -1361,18 +1361,18 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO message_attachments(id, message_id, asset_id, position) VALUES($1,$2,$3,$4)
 				ON CONFLICT (message_id, asset_id) DO NOTHING`, idgen.New("att"), msgID, as, i); err != nil {
-				return httpx.ErrStorage
+				return errors.WithStack(httpx.ErrStorage)
 			}
 		}
 		for _, u := range members {
 			if _, err := store.EmitSync(ctx, tx, u, "message.new", msgID, seq,
 				map[string]any{"conversation_id": convID, "message_id": msgID, "seq": seqStr(seq)}); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 
 		}
 		if _, err := tx.Exec(ctx, `UPDATE conversations SET last_seq=$2, updated_at=now() WHERE id=$1`, convID, seq); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		return nil
 	})
@@ -1381,7 +1381,7 @@ func (s *Service) forwardOne(ctx context.Context, userID, convID string, req *se
 func attachmentType(ctx context.Context, tx pgx.Tx, assets []string) (string, error) {
 	var file bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM media_assets WHERE id=ANY($1) AND purpose='chat_file')`, assets).Scan(&file); err != nil {
-		return "", httpx.ErrStorage
+		return "", errors.WithStack(httpx.ErrStorage)
 	}
 	if file {
 		return "file", nil

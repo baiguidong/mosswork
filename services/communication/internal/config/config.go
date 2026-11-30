@@ -1,10 +1,11 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 type Config struct {
@@ -38,24 +39,24 @@ func Load() (Config, error) {
 	}{{"MOSSWORK_IM_IDENTITY_KEY_FILE", &c.IdentityKey}, {"MOSSWORK_IM_CURSOR_KEY_FILE", &c.CursorKey}} {
 		b, e := os.ReadFile(os.Getenv(pair.env))
 		if e != nil || len(b) < 32 {
-			return c, fmt.Errorf("%s must name a secret file with at least 32 bytes", pair.env)
+			return c, errors.Errorf("%s must name a secret file with at least 32 bytes", pair.env)
 		}
 		*pair.dst = string(b)
 	}
 	if v := os.Getenv("MOSSWORK_IM_GROUP_MAX_MEMBERS"); v != "" {
 		n, e := strconv.Atoi(v)
 		if e != nil || n < 1 || n > 10000 {
-			return c, fmt.Errorf("invalid group capacity")
+			return c, errors.Errorf("invalid group capacity")
 		}
 		c.Limits.GroupMaxMembers = n
 	}
 	if c.DatabaseURL == "" {
-		return c, fmt.Errorf("MOSSWORK_IM_DATABASE_URL is required")
+		return c, errors.Errorf("MOSSWORK_IM_DATABASE_URL is required")
 	}
 	if v := os.Getenv("MOSSWORK_IM_POOL_MAX_CONNS"); v != "" {
 		n, e := strconv.Atoi(v)
 		if e != nil || n < 1 || n > 64 {
-			return c, fmt.Errorf("MOSSWORK_IM_POOL_MAX_CONNS must be between 1 and 64")
+			return c, errors.Errorf("MOSSWORK_IM_POOL_MAX_CONNS must be between 1 and 64")
 		}
 		c.Resource.PoolMaxConns = int32(n)
 	}

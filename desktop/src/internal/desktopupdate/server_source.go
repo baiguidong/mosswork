@@ -2,13 +2,13 @@ package desktopupdate
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -33,17 +33,17 @@ func serverFeed(base string) (string, error) {
 func (s *ServerSource) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
 	feed, err := serverFeed(s.server())
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	source, err := newSource(feed, &http.Client{Timeout: 20 * time.Minute})
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	release, err := source.Check(ctx, req)
 	if release != nil && err == nil {
 		release.Metadata["mosswork.server.feed"] = feed
 	}
-	return release, err
+	return release, errors.WithStack(err)
 }
 
 func (s *ServerSource) Download(ctx context.Context, release *updater.Release, dst io.Writer, progress func(int64, int64)) error {
@@ -58,11 +58,11 @@ func (s *ServerSource) Download(ctx context.Context, release *updater.Release, d
 	base := *u
 	base.Path = ""
 	if _, err = serverFeed(base.String()); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	source, err := newSource(feed, &http.Client{Timeout: 20 * time.Minute})
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return source.Download(ctx, release, dst, progress)
+	return errors.WithStack(source.Download(ctx, release, dst, progress))
 }

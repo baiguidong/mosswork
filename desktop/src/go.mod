@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/coder/websocket v1.8.14
 	github.com/godbus/dbus/v5 v5.2.2
+	github.com/pkg/errors v0.9.1
 	github.com/wailsapp/wails/v3 v3.0.0-beta.13
 	golang.org/x/image v0.41.0
 	golang.org/x/sys v0.46.0

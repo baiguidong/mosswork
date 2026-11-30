@@ -3,11 +3,24 @@ package observability
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"sync/atomic"
 )
+
+var secretPattern = regexp.MustCompile(`(?i)(\b(?:authorization|api[_-]?key|access_token|refresh_token|password|client_secret|credential|corpsecret|token)\b["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s,"'}&]+`)
+var bearerPattern = regexp.MustCompile(`(?i)\bBearer\s+[^\s,"']+`)
+var devicePattern = regexp.MustCompile(`mosswork-device\.[A-Za-z0-9._-]+`)
+
+// Redact retains diagnostic messages while removing common credential patterns.
+func Redact(text string) string {
+	text = secretPattern.ReplaceAllString(text, "${1}[redacted]")
+	text = bearerPattern.ReplaceAllString(text, "Bearer [redacted]")
+	return devicePattern.ReplaceAllString(text, "mosswork-device.[redacted]")
+}
 
 // counters are process-level metrics for logs/diagnose output.
 var counters = map[string]*atomic.Int64{}
@@ -57,7 +70,15 @@ func NewLogger(level string, w io.Writer) *slog.Logger {
 	case "error":
 		lvl = slog.LevelError
 	}
-	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl}))
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		Level: lvl,
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if err, ok := attr.Value.Any().(error); ok {
+				attr.Value = slog.StringValue(Redact(fmt.Sprintf("%+v", err)))
+			}
+			return attr
+		},
+	}))
 }
 
 type ctxKey struct{}

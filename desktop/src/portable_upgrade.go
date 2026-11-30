@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 const sqliteBackupScript = "import sqlite3,sys; src=sqlite3.connect(sys.argv[1]); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()"
@@ -15,7 +17,7 @@ const sqliteBackupScript = "import sqlite3,sys; src=sqlite3.connect(sys.argv[1])
 var runSQLiteBackup = func(python, source, destination string) error {
 	cmd := exec.Command(python, "-c", sqliteBackupScript, source, destination)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("SQLite backup failed: %w: %s", err, strings.TrimSpace(string(output)))
+		return errors.WithStack(fmt.Errorf("SQLite backup failed: %w: %s", err, strings.TrimSpace(string(output))))
 	}
 	return nil
 }
@@ -34,7 +36,7 @@ func desktopSQLitePath(home string) (string, bool, error) {
 	if data, err := os.ReadFile(configPath); err == nil {
 		var config desktopDatabaseConfig
 		if err := json.Unmarshal(data, &config); err != nil {
-			return "", false, fmt.Errorf("read database config: %w", err)
+			return "", false, errors.Wrapf(err, "read database config")
 		}
 		if config.Database.Driver != "" {
 			driver = strings.ToLower(strings.TrimSpace(config.Database.Driver))
@@ -43,7 +45,7 @@ func desktopSQLitePath(home string) (string, bool, error) {
 			sqlitePath = config.Database.SQLitePath
 		}
 	} else if !os.IsNotExist(err) {
-		return "", false, fmt.Errorf("read database config: %w", err)
+		return "", false, errors.Wrapf(err, "read database config")
 	}
 
 	if os.Getenv("MOSSWORK_DATABASE_URL") != "" {
@@ -59,7 +61,7 @@ func desktopSQLitePath(home string) (string, bool, error) {
 		return "", false, nil
 	}
 	if driver != "sqlite" {
-		return "", false, fmt.Errorf("unsupported database driver %q", driver)
+		return "", false, errors.Errorf("unsupported database driver %q", driver)
 	}
 	if !filepath.IsAbs(sqlitePath) {
 		sqlitePath = filepath.Join(home, sqlitePath)
@@ -85,17 +87,17 @@ func backupSQLiteBeforeUpgrade(root, currentVersion, nextVersion string) (string
 	home := mossworkHome()
 	source, isSQLite, err := desktopSQLitePath(home)
 	if err != nil || !isSQLite {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if _, err := os.Stat(source); os.IsNotExist(err) {
 		return "", nil
 	} else if err != nil {
-		return "", fmt.Errorf("inspect SQLite database: %w", err)
+		return "", errors.Wrapf(err, "inspect SQLite database")
 	}
 
 	backupDir := filepath.Join(home, "backups")
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		return "", fmt.Errorf("create backup directory: %w", err)
+		return "", errors.Wrapf(err, "create backup directory")
 	}
 	name := fmt.Sprintf(
 		"mosswork-desktop-pre-upgrade-%s-to-%s-%s.db",
@@ -106,11 +108,11 @@ func backupSQLiteBeforeUpgrade(root, currentVersion, nextVersion string) (string
 	destination := filepath.Join(backupDir, name)
 	if err := runSQLiteBackup(pythonExe(root), source, destination); err != nil {
 		_ = os.Remove(destination)
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err := os.Chmod(destination, 0o600); err != nil {
 		_ = os.Remove(destination)
-		return "", fmt.Errorf("secure SQLite backup: %w", err)
+		return "", errors.Wrapf(err, "secure SQLite backup")
 	}
 	return destination, nil
 }

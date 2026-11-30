@@ -7,8 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -18,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 const maxForwardFileBytes = 50 << 20
@@ -108,7 +108,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request := func(verb, path, contentType string, body io.Reader) (*http.Response, error) {
 		if err := check(); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		req, err := http.NewRequestWithContext(ctx, verb, base+path, body)
 		if err != nil {
@@ -124,14 +124,14 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			response.Body.Close()
-			return nil, fmt.Errorf("文件传输未获授权或暂不可用（HTTP %d）", response.StatusCode)
+			return nil, errors.Errorf("文件传输未获授权或暂不可用（HTTP %d）", response.StatusCode)
 		}
 		return response, nil
 	}
 	if method == "upload_artifact" {
 		data, err := readForwardArtifact(workspace, params.Path, params.SHA256)
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		mediaType := strings.Split(mime.TypeByExtension(filepath.Ext(params.Path)), ";")[0]
 		if mediaType == "" {
@@ -144,7 +144,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 		payload, _ := json.Marshal(map[string]any{"purpose": purpose, "mime": mediaType, "filename": filepath.Base(params.Path), "size_bytes": len(data), "sha256": params.SHA256})
 		response, err := request("POST", "/api/im/media/uploads", "application/json", bytes.NewReader(payload))
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		var envelope struct {
 			Data struct {
@@ -172,12 +172,12 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 		}{{"PUT", "/content", "application/octet-stream", bytes.NewReader(data)}, {"POST", "/complete", "application/json", nil}} {
 			response, err = request(step.verb, path+step.suffix, step.contentType, step.body)
 			if err != nil {
-				return nil, err
+				return nil, errors.WithStack(err)
 			}
 			response.Body.Close()
 		}
 		if err := check(); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		completed = true
 		return envelope.Data, nil
@@ -193,7 +193,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	if params.Path != "" {
 		data, err := readForwardArtifact(workspace, params.Path, params.SHA256)
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		a.companyMu.Lock()
 		defer a.companyMu.Unlock()
@@ -218,7 +218,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	}
 	response, err := request("GET", downloadPath, "", nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	defer response.Body.Close()
 	if response.ContentLength > maxForwardFileBytes {

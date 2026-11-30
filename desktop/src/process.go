@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+
+	"github.com/pkg/errors"
 )
 
 func mustEnv(cmd *exec.Cmd, extra map[string]string) {
@@ -25,8 +27,8 @@ func startMosswork(root string, port int) (*exec.Cmd, error) {
 	mustEnv(cmd, map[string]string{
 		"MOSSWORK_HOME":           mossworkHome(),
 		"MOSSWORK_GREEN_PACKAGES": filepath.Join(root, "packages"),
-		"PYTHONNOUSERSITE":     "1",
-		"PYTHONPATH":           "",
+		"PYTHONNOUSERSITE":        "1",
+		"PYTHONPATH":              "",
 	})
 	configureProcGroup(cmd)
 	if runtime.GOOS == "linux" {
@@ -39,7 +41,7 @@ func startMosswork(root string, port int) (*exec.Cmd, error) {
 		cmd.Stderr = os.Stderr
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return cmd, nil
 }

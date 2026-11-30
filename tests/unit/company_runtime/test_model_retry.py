@@ -63,6 +63,56 @@ async def test_first_byte_timeout_is_retryable(monkeypatch):
         await company.close()
 
 
+async def test_idle_timeout_keeps_stage_and_never_retries_partial_output(monkeypatch):
+    monkeypatch.setattr(client_module, "_IDLE_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(client_module, "_HEARTBEAT_INTERVAL_SECONDS", 0.005)
+    first = json.dumps(messages_to_dict([AIMessageChunk(content="partial")])[0]).encode() + b"\n"
+
+    async def handle(_request):
+        return httpx.Response(200, stream=_DelayedStream([(0, first), (1, b"never\n")]))
+
+    company = CompanyClient(
+        "http://company.test", "credential", transport=httpx.MockTransport(handle)
+    )
+    model = CompanyChatModel(client=company, task_id="task", model_ref="test/model")
+    try:
+        with pytest.raises(CompanyModelError) as raised:
+            async for _ in model.astream([HumanMessage(content="hello")]):
+                pass
+        assert not raised.value.retryable
+        assert raised.value.stage == "model.client.idle"
+        assert isinstance(raised.value.__cause__, asyncio.CancelledError)
+    finally:
+        await company.close()
+
+
+async def test_remote_diagnostic_identifier_survives_stream_failure():
+    async def handle(_request):
+        return httpx.Response(
+            200,
+            json={
+                "error": "company_model_timeout",
+                "retryable": True,
+                "stage": "model.provider.first_byte",
+                "diagnostic_id": "server-error-1",
+            },
+        )
+
+    company = CompanyClient(
+        "http://company.test", "credential", transport=httpx.MockTransport(handle)
+    )
+    model = CompanyChatModel(client=company, task_id="task", model_ref="test/model")
+    try:
+        with pytest.raises(CompanyModelError) as raised:
+            async for _ in model.astream([HumanMessage(content="hello")]):
+                pass
+        assert raised.value.diagnostic_id == "server-error-1"
+        assert raised.value.stage == "model.provider.first_byte"
+        assert any("server-error-1" in note for note in raised.value.__notes__)
+    finally:
+        await company.close()
+
+
 @pytest.mark.asyncio
 async def test_heartbeat_keeps_reader_alive_and_reports_waiting(monkeypatch):
     monkeypatch.setattr(client_module, "_FIRST_BYTE_TIMEOUT_SECONDS", 0.2)

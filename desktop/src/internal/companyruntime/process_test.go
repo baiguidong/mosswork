@@ -3,6 +3,7 @@ package companyruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,12 @@ for line in sys.stdin:
 	defer stop()
 	if _, err = p.Request(timeout, "never", nil); err == nil {
 		t.Fatal("request did not timeout")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("request timeout lost its original deadline cause")
+	}
+	if !strings.Contains(DiagnosticError(err), "(*Process).Request") {
+		t.Fatal("request timeout lost its waiting stack")
 	}
 	p.Close()
 	select {

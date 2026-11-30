@@ -4,14 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 type companyToolStamp struct {
@@ -34,11 +34,11 @@ type companyToolCheck struct {
 func companyArchiveStamp(path string) (companyToolStamp, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return companyToolStamp{}, err
+		return companyToolStamp{}, errors.WithStack(err)
 	}
 	info, err := os.Stat(absolute)
 	if err != nil {
-		return companyToolStamp{}, err
+		return companyToolStamp{}, errors.WithStack(err)
 	}
 	if !info.Mode().IsRegular() {
 		return companyToolStamp{}, errors.New("企业工具包不是普通文件")
@@ -73,10 +73,10 @@ func companyStartupStamp(root string) (string, error) {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		info, err := os.Lstat(path)
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		if (paths[name] && !info.IsDir()) || (!paths[name] && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("企业运行时启动文件异常：%s", name)
+			return "", errors.Errorf("企业运行时启动文件异常：%s", name)
 		}
 		_ = encoder.Encode(companyToolStamp{name, info.Size(), info.ModTime().UnixNano(), info.Mode()})
 		if info.IsDir() {
@@ -84,7 +84,7 @@ func companyStartupStamp(root string) (string, error) {
 			// ReadDir returns names in sorted order on every supported platform.
 			entries, err := os.ReadDir(path)
 			if err != nil {
-				return "", err
+				return "", errors.WithStack(err)
 			}
 			for _, entry := range entries {
 				_ = encoder.Encode([]string{entry.Name(), entry.Type().String()})
@@ -93,7 +93,7 @@ func companyStartupStamp(root string) (string, error) {
 	}
 	manifest, err := os.ReadFile(filepath.Join(root, "company-runtime-manifest.json"))
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	_, _ = h.Write(manifest)
 	if !launchReady(root) {
@@ -134,27 +134,27 @@ func recordCompanyRuntime(home string, archive companyToolStamp, digest, root st
 	if err := saveCompanyToolCheck(companyCheckPath(home, archive.Path), check); err != nil {
 		// Verification succeeded. A read-only/full cache directory should not
 		// prevent use of the tools, but will require verification next launch.
-		log.Printf("企业工具检查结果无法保存：%v", err)
+		log.Printf("企业工具检查结果无法保存：%v", formatDesktopError(err))
 	}
 }
 
 func saveCompanyToolCheck(path string, check companyToolCheck) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".check-*.tmp")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer os.Remove(file.Name())
 	if err := json.NewEncoder(file).Encode(check); err != nil {
 		file.Close()
-		return err
+		return errors.WithStack(err)
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return os.Rename(file.Name(), path)
+	return errors.WithStack(os.Rename(file.Name(), path))
 }
 
 func (c *companyPortableCache) invalidate(root string) {

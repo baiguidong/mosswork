@@ -6,13 +6,13 @@ package jobs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/deps"
 	"mosswork/communication/internal/idgen"
@@ -89,7 +89,7 @@ func (s *Supervisor) ensureRecurring(ctx context.Context) error {
 			lease_token='',last_error='',finished_at=NULL,updated_at=now()
 			WHERE background_jobs.kind=EXCLUDED.kind AND background_jobs.state IN ('succeeded','failed','skipped')`, idgen.New("job"), kind)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 	}
 	return nil
@@ -97,7 +97,7 @@ func (s *Supervisor) ensureRecurring(ctx context.Context) error {
 
 // Enqueue adds a background job (idempotent by work_key).
 func (s *Supervisor) Enqueue(ctx context.Context, kind, workKey string, payload any) error {
-	return s.EnqueueAt(ctx, kind, workKey, payload, time.Time{})
+	return errors.WithStack(s.EnqueueAt(ctx, kind, workKey, payload, time.Time{}))
 }
 
 // EnqueueAt schedules a job at a specific time.
@@ -106,7 +106,7 @@ func (s *Supervisor) EnqueueAt(ctx context.Context, kind, workKey string, payloa
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		raw = b
 	}
@@ -116,7 +116,7 @@ func (s *Supervisor) EnqueueAt(ctx context.Context, kind, workKey string, payloa
 	_, err := s.d.Store.Pool.Exec(ctx, `INSERT INTO background_jobs(id, kind, work_key, payload, next_attempt_at)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT (work_key) DO NOTHING`,
 		idgen.New("job"), kind, workKey, raw, at.UTC())
-	return err
+	return errors.WithStack(err)
 }
 
 // EnqueueDelivery adds a delivery outbox row (idempotent by work_key).
@@ -125,20 +125,20 @@ func (s *Supervisor) EnqueueDelivery(ctx context.Context, kind, recipient, workK
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		raw = b
 	}
 	_, err := s.d.Store.Pool.Exec(ctx, `INSERT INTO delivery_outbox(id, kind, recipient_user_id, work_key, payload)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT (work_key) DO NOTHING`,
 		idgen.New("obx"), kind, recipient, workKey, raw)
-	return err
+	return errors.WithStack(err)
 }
 
 // Start launches the worker pools.
 func (s *Supervisor) Start(ctx context.Context) error {
 	if err := s.ensureRecurring(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	ctx, s.cancel = context.WithCancel(ctx)
 	s.running = true
@@ -204,7 +204,7 @@ func (s *Supervisor) runOne(ctx context.Context, table string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, errors.WithStack(err)
 	}
 	defer releaseWrite()
 	var (
@@ -242,28 +242,31 @@ func (s *Supervisor) runOne(ctx context.Context, table string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, errors.WithStack(err)
 	}
 	reg, ok := s.regs[kindS]
 	if !ok {
-		return true, s.finish(ctx, table, claim, "failed", "no handler for kind "+kindS, 0)
+		return true, errors.WithStack(s.finish(ctx, table, claim, "failed", "no handler for kind "+kindS, 0))
 	}
 	hctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	renewed := make(chan struct{})
 	go func() { defer close(renewed); s.keepLease(hctx, cancel, table, claim) }()
 	err = reg.handler(hctx, raw)
+	if err != nil && !errors.Is(err, ErrSkip) {
+		s.log.Error("job handler failed", "table", table, "error", errors.WithStack(err))
+	}
 	cancel()
 	<-renewed
 	switch {
 	case err == nil:
-		return true, s.finish(ctx, table, claim, "succeeded", "", reg.interval)
+		return true, errors.WithStack(s.finish(ctx, table, claim, "succeeded", "", reg.interval))
 	case errors.Is(err, ErrSkip):
-		return true, s.finish(ctx, table, claim, "skipped", truncate(err.Error(), 400), reg.interval)
+		return true, errors.WithStack(s.finish(ctx, table, claim, "skipped", truncate(err.Error(), 400), reg.interval))
 	case errors.Is(err, ErrPermanent):
-		return true, s.finish(ctx, table, claim, "failed", truncate(err.Error(), 400), reg.interval)
+		return true, errors.WithStack(s.finish(ctx, table, claim, "failed", truncate(err.Error(), 400), reg.interval))
 	default:
-		return true, s.retry(ctx, table, claim, truncate(err.Error(), 400), reg.interval)
+		return true, errors.WithStack(s.retry(ctx, table, claim, truncate(err.Error(), 400), reg.interval))
 	}
 }
 
@@ -299,10 +302,10 @@ func (s *Supervisor) renew(ctx context.Context, table string, claim lease) error
 	result, err := s.d.Store.Pool.Exec(ctx, `UPDATE `+jobTable(table)+` SET lease_until=clock_timestamp()+$3::interval
 		WHERE id=$1 AND lease_token=$2 AND state='leased' AND lease_until>clock_timestamp()`, claim.id, claim.token, fmt.Sprintf("%f seconds", s.leaseDuration.Seconds()))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if result.RowsAffected() == 0 {
-		return ErrLeaseLost
+		return errors.WithStack(ErrLeaseLost)
 	}
 	return nil
 }
@@ -319,10 +322,10 @@ func (s *Supervisor) finish(ctx context.Context, table string, claim lease, stat
 		WHERE id=$1 AND lease_token=$2 AND state='leased' AND lease_until>clock_timestamp()`
 	result, err := s.d.Store.Pool.Exec(ctx, q, claim.id, claim.token, state, e, interval.Seconds())
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if result.RowsAffected() == 0 {
-		return ErrLeaseLost
+		return errors.WithStack(ErrLeaseLost)
 	}
 	if state == "failed" {
 		observability.Inc("outbox_retries", 1)
@@ -343,10 +346,10 @@ func (s *Supervisor) retry(ctx context.Context, table string, claim lease, e str
 		WHERE id=$1 AND lease_token=$2 AND state='leased' AND lease_until>clock_timestamp()`
 	result, err := s.d.Store.Pool.Exec(ctx, q, claim.id, claim.token, e, interval.Seconds())
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if result.RowsAffected() == 0 {
-		return ErrLeaseLost
+		return errors.WithStack(ErrLeaseLost)
 	}
 	observability.Inc("outbox_retries", 1)
 	return nil
@@ -364,15 +367,15 @@ func (s *Supervisor) Backlog(ctx context.Context) (map[string]int64, error) {
 	out := map[string]int64{}
 	var n int64
 	if err := s.d.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM background_jobs WHERE state IN ('pending','retry_wait')`).Scan(&n); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	out["jobs_pending"] = n
 	if err := s.d.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM delivery_outbox WHERE state IN ('pending','retry_wait','leased')`).Scan(&n); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	out["outbox_pending"] = n
 	if err := s.d.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM background_jobs WHERE state='failed'`).Scan(&n); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	out["jobs_failed"] = n
 	return out, nil

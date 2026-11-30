@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from octop.api.middleware.jwt_auth import install as install_jwt_auth
 from octop.api.middleware.setup_lockdown import install as install_setup_lockdown
 from octop.api.openapi_meta import API_DESCRIPTION, OPENAPI_TAGS, configure_openapi
 from octop.branding import SERVER_NAME
+from octop.infra.error_diagnostics import install_error_diagnostics, log_exception
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.admission import CanonicalRunAdmissions
 from octop.infra.execution.service import ExecutionService
@@ -117,18 +119,39 @@ def _install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(MossworkError)
     async def _mosswork(request: Request, exc: MossworkError) -> JSONResponse:
+        diagnostic_id = uuid.uuid4().hex
         # Client responses are locale-localized; log the original English message
         # so INTERNAL_ERROR (and other 5xx) remain diagnosable in ~/.mosswork/logs.
         if exc.status >= 500:
             logger.error(
-                "MossworkError %s in %s: %s",
+                "MossworkError %s in %s: %s diagnostic_id=%s request_id=%s",
                 exc.code.value,
                 request.url.path,
                 exc.message,
+                diagnostic_id,
+                getattr(request.state, "error_request_id", ""),
                 exc_info=exc,
+                extra={
+                    "diagnostic_id": diagnostic_id,
+                    "error_request_id": getattr(request.state, "error_request_id", ""),
+                },
             )
+        elif exc.__cause__ is not None or exc.__context__ is not None:
+            diagnostic_id = log_exception(logger, f"{exc.code.value} in {request.url.path}", exc)
         locale = resolve_request_locale(request)
-        return JSONResponse(status_code=exc.status, content=exc.to_envelope(locale=locale))
+        content = exc.to_envelope(locale=locale)
+        if exc.status >= 500 or exc.__cause__ is not None or exc.__context__ is not None:
+            content["error"]["diagnostic_id"] = diagnostic_id
+        return JSONResponse(status_code=exc.status, content=content)
+
+    from fastapi.exception_handlers import http_exception_handler
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(request: Request, exc: StarletteHTTPException) -> Any:
+        if exc.status_code >= 500 or exc.__cause__ is not None or exc.__context__ is not None:
+            log_exception(logger, f"HTTP {exc.status_code} in {request.url.path}", exc)
+        return await http_exception_handler(request, exc)
 
     @app.exception_handler(RetainedResourceError)
     async def _retained(request: Request, exc: RetainedResourceError) -> JSONResponse:
@@ -136,10 +159,21 @@ def _install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("unhandled exception in %s", request.url.path)
+        diagnostic_id = log_exception(
+            logger,
+            f"unhandled exception in {request.url.path}",
+            exc,
+            identifier=getattr(request.state, "error_request_id", ""),
+        )
         locale = resolve_request_locale(request)
         err = MossworkError.localized(ErrorCode.INTERNAL_ERROR, locale)
-        return JSONResponse(status_code=err.status, content=err.to_envelope())
+        content = err.to_envelope()
+        content["error"]["diagnostic_id"] = diagnostic_id
+        return JSONResponse(
+            status_code=err.status,
+            content=content,
+            headers={"X-mosswork-Request-Id": getattr(request.state, "error_request_id", "")},
+        )
 
 
 def build_app(
@@ -238,6 +272,10 @@ def build_app(
     )
     configure_openapi(app)
     app.state.mosswork_server = server
+    from octop.api.middleware.error_context import ErrorContextMiddleware
+
+    install_error_diagnostics()
+    app.add_middleware(ErrorContextMiddleware)
     app.state.canonical_identity = canonical_identity
     app.state.canonical_sessions = canonical_sessions
     app.state.canonical_entitlements = canonical_entitlements
@@ -376,7 +414,7 @@ def build_app(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=[ACCESS_TOKEN_RESPONSE_HEADER],
+            expose_headers=[ACCESS_TOKEN_RESPONSE_HEADER, "X-mosswork-Request-Id"],
         )
 
     from octop.api.middleware.bridge_proxy import install as install_bridge_proxy

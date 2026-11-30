@@ -3,8 +3,7 @@
 package main
 
 import (
-	"fmt"
-
+	"github.com/pkg/errors"
 	"golang.org/x/sys/windows"
 )
 
@@ -19,7 +18,7 @@ var setThreadExecutionState = windows.NewLazySystemDLL("kernel32.dll").NewProc("
 func startSleepInhibitor() (func(), error) {
 	result, _, err := setThreadExecutionState.Call(esContinuous | esSystemRequired | esDisplayRequired)
 	if result == 0 {
-		return nil, fmt.Errorf("prevent sleep on Windows: %w", err)
+		return nil, errors.Wrapf(err, "prevent sleep on Windows")
 	}
 	return func() {
 		_, _, _ = setThreadExecutionState.Call(esContinuous)

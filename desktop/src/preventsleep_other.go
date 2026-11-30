@@ -2,8 +2,8 @@
 
 package main
 
-import "fmt"
+import "github.com/pkg/errors"
 
 func startSleepInhibitor() (func(), error) {
-	return nil, fmt.Errorf("preventing system sleep is not supported on this platform")
+	return nil, errors.Errorf("preventing system sleep is not supported on this platform")
 }

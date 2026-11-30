@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -26,6 +25,8 @@ import (
 	"time"
 
 	"mosswork.desktop/internal/company"
+
+	"github.com/pkg/errors"
 )
 
 type Server struct {
@@ -69,10 +70,10 @@ func Start(base string, bundle []byte, stateDir string) (*Server, error) {
 	}
 	archive, err := zip.NewReader(bytes.NewReader(bundle), int64(len(bundle)))
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	if _, err = fs.Stat(archive, "index.html"); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	sum := sha256.Sum256([]byte(base))
 	record := filepath.Join(stateDir, hex.EncodeToString(sum[:])+".json")
@@ -82,14 +83,14 @@ func Start(base string, bundle []byte, stateDir string) (*Server, error) {
 			return nil, errors.New("invalid local UI origin record")
 		}
 	} else if !os.IsNotExist(readErr) {
-		return nil, readErr
+		return nil, errors.WithStack(readErr)
 	}
 	// The OS can reuse a closed port. Reserve records for inactive companies too,
 	// otherwise switching servers could accidentally share their browser storage.
 	reserved := make(map[int]bool)
 	records, err := filepath.Glob(filepath.Join(stateDir, "*.json"))
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	for _, other := range records {
 		if other == record {
@@ -122,18 +123,18 @@ func Start(base string, bundle []byte, stateDir string) (*Server, error) {
 	}
 	if err = os.MkdirAll(stateDir, 0o700); err != nil {
 		listener.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	saved = savedOrigin{base, listener.Addr().(*net.TCPAddr).Port}
 	data, _ := json.Marshal(saved)
 	if err = os.WriteFile(record, data, 0o600); err != nil {
 		listener.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	var secret [32]byte
 	if _, err = rand.Read(secret[:]); err != nil {
 		listener.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{Origin: "http://" + listener.Addr().String(), Base: base, key: hex.EncodeToString(secret[:]), cookie: "mosswork_ui_" + strconv.Itoa(saved.Port), cancel: cancel}

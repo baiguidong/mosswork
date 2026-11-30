@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/pkg/errors"
 )
 
 const ProtocolVersion = 2
@@ -97,28 +97,28 @@ func (c *Client) connect(ctx context.Context, base string, h hello) (*websocket.
 		if response != nil && response.StatusCode < 500 {
 			return nil, ready{}, errors.New("device channel rejected")
 		}
-		return nil, ready{}, err
+		return nil, ready{}, errors.WithStack(err)
 	}
 	conn.SetReadLimit(1024 * 1024)
 	if err := wsjson.Write(ctx, conn, h); err != nil {
 		conn.CloseNow()
-		return nil, ready{}, err
+		return nil, ready{}, errors.WithStack(err)
 	}
 	var r ready
 	if err := wsjson.Read(ctx, conn, &r); err != nil {
 		conn.CloseNow()
-		return nil, ready{}, err
+		return nil, ready{}, errors.WithStack(err)
 	}
 	if r.Type != "ready" || r.ProtocolVersion != ProtocolVersion || r.DeviceID == "" ||
 		r.OwnerUserID <= 0 || r.ExpiresAt <= time.Now().Unix() || r.HeartbeatSeconds != 15 ||
 		(h.Type == "pair" && !strings.HasPrefix(r.Credential, "mosswork-device.")) {
 		conn.CloseNow()
-		return nil, ready{}, errProtocol
+		return nil, ready{}, errors.WithStack(errProtocol)
 	}
 	if r.LeaseSupported {
 		if err := wsjson.Write(ctx, conn, map[string]string{"type": "lease_enable"}); err != nil {
 			conn.CloseNow()
-			return nil, ready{}, err
+			return nil, ready{}, errors.WithStack(err)
 		}
 	}
 	return conn, r, nil
@@ -127,7 +127,7 @@ func (c *Client) connect(ctx context.Context, base string, h hello) (*websocket.
 func (c *Client) Pair(ctx context.Context, rawURL, code, name, platform string) error {
 	base, err := BaseURL(rawURL)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	code = strings.TrimSpace(code)
 	if !strings.HasPrefix(code, "mosswork-pair.") || len(code) > 128 {
@@ -302,7 +302,7 @@ type frame struct {
 
 func serve(parent context.Context, conn *websocket.Conn, identity ready, platform string) error {
 	var writeMu sync.Mutex
-	return serveFiles(parent, conn, identity, platform, nil, &writeMu, nil)
+	return errors.WithStack(serveFiles(parent, conn, identity, platform, nil, &writeMu, nil))
 }
 
 func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, platform string, files *Files, writeMu *sync.Mutex, client *Client) error {
@@ -348,12 +348,12 @@ func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, pl
 		err := wsjson.Read(readCtx, conn, &f)
 		done()
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		switch f.Type {
 		case "lease_ack":
 			if !identity.LeaseSupported || client == nil {
-				return errProtocol
+				return errors.WithStack(errProtocol)
 			}
 			client.acceptLease(conn, f)
 			continue
@@ -366,7 +366,7 @@ func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, pl
 			}
 			if result, ok := completed[f.CallID]; ok {
 				if err := writeResult(ctx, conn, writeMu, result); err != nil {
-					return err
+					return errors.WithStack(err)
 				}
 			}
 			continue
@@ -375,12 +375,12 @@ func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, pl
 				f.DeviceID != identity.DeviceID || f.OwnerUserID != identity.OwnerUserID ||
 				f.ExpiresAt <= time.Now().Unix() || (!identity.LeaseSupported && f.ExpiresAt > identity.ExpiresAt) || (identity.LeaseSupported && f.ExpiresAt > time.Now().Unix()+3601) {
 				_ = conn.Close(4002, "invalid_call")
-				return errProtocol
+				return errors.WithStack(errProtocol)
 			}
 			if files != nil && isFileTool(f.Tool) {
 				if !identifier.MatchString(f.CallID) || !identifier.MatchString(f.TaskID) || !identifier.MatchString(f.GrantID) || f.AgentID == "" || f.ThreadID == "" || len(f.AgentID) > 128 || len(f.ThreadID) > 128 || f.GrantVersion < 1 {
 					_ = conn.Close(4002, "invalid_file_scope")
-					return errProtocol
+					return errors.WithStack(errProtocol)
 				}
 				callCtx, stop := context.WithDeadline(ctx, time.Unix(f.ExpiresAt, 0))
 				if _, loaded := fileCalls.LoadOrStore(f.CallID, context.CancelFunc(stop)); loaded {
@@ -403,7 +403,7 @@ func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, pl
 			}
 			if f.TaskID != "probe:"+f.CallID || f.Tool != "device_status" || len(f.Arguments) != 0 {
 				_ = conn.Close(4002, "invalid_call")
-				return errProtocol
+				return errors.WithStack(errProtocol)
 			}
 			result, ok := completed[f.CallID]
 			if !ok {
@@ -415,11 +415,11 @@ func serveFiles(parent context.Context, conn *websocket.Conn, identity ready, pl
 				completed[f.CallID] = result
 			}
 			if err := writeResult(ctx, conn, writeMu, result); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		default:
 			_ = conn.Close(4002, "unknown_frame")
-			return errProtocol
+			return errors.WithStack(errProtocol)
 		}
 	}
 }
@@ -429,7 +429,7 @@ func writeResult(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex,
 	defer done()
 	writeMu.Lock()
 	defer writeMu.Unlock()
-	return wsjson.Write(writeCtx, conn, result)
+	return errors.WithStack(wsjson.Write(writeCtx, conn, result))
 }
 
 // RuntimeIdentity is native-only. Never bind this method to a WebView.
@@ -464,10 +464,10 @@ func (c *Client) RuntimeIdentity() (Status, string, error) {
 func (c *Client) CompanyPost(ctx context.Context, base, path string, body []byte) (int, []byte, error) {
 	_, credential, err := c.RuntimeIdentity()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, errors.WithStack(err)
 	}
 	if _, err := BaseURL(base); err != nil {
-		return 0, nil, err
+		return 0, nil, errors.WithStack(err)
 	}
 	if path == "" || path[0] != '/' {
 		return 0, nil, errors.New("invalid company service path")
@@ -479,18 +479,18 @@ func (c *Client) CompanyPost(ctx context.Context, base, path string, body []byte
 		bytes.NewReader(body),
 	)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, errors.WithStack(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-mosswork-Device-Credential", credential)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, errors.WithStack(err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, errors.WithStack(err)
 	}
 	return resp.StatusCode, data, nil
 }

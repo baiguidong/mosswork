@@ -115,6 +115,7 @@ export default defineConfig(({ mode }) => {
   return {
     base: staticCdnBase || "/",
     build: {
+      sourcemap: true,
       outDir: path.resolve(__dirname, "../src/octop/dashboard"),
       emptyOutDir: true,
       chunkSizeWarningLimit: 1600,

@@ -28,7 +28,9 @@ from octop.infra.company_runtime.service import (
 )
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.db.repos.company_runtime import RuntimeConflict
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.stream_timeout import StreamTimeout, bounded_stream
 
 router = APIRouter(prefix="/company-runtime")
 logger = logging.getLogger(__name__)
@@ -342,11 +344,21 @@ async def model(
     async def stream() -> AsyncIterator[str]:
         emitted = False
         try:
-            async for chunk in svc.model(task_id, body.model_dump()):
+            async for chunk in bounded_stream(
+                svc.model(task_id, body.model_dump()),
+                stage="model.server",
+                first=210,
+                idle=120,
+            ):
                 emitted = True
                 yield chunk
         except Exception as exc:
             failure = model_failure(exc)
+            failure["diagnostic_id"] = log_exception(
+                logger, f"Company model stream failed task={task_id} emitted={emitted}", exc
+            )
+            if isinstance(exc, StreamTimeout):
+                failure.update(stage=exc.stage, timeout_seconds=exc.seconds)
             failure_code = failure["error"]
             if not isinstance(failure_code, str) or not (
                 failure_code in _SAFE_MODEL_FAILURE_CODES

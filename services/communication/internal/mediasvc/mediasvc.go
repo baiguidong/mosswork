@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -28,6 +27,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/deps"
@@ -138,11 +138,11 @@ func (s *Service) handleInit(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `INSERT INTO media_assets(id, owner_id, purpose, state, mime, expected_sha256, expected_size, delete_after, filename)
 			VALUES($1,$2,$3,'initiated',$4,$5,$6, now()+interval '24 hours',$7)`,
 			assetID, a.UserID, req.Purpose, req.Mime, raw, req.SizeBytes, req.Filename); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		if _, err := tx.Exec(r.Context(), `INSERT INTO upload_operations(id, asset_id, owner_id, purpose, expected_sha256, expected_size, tmp_path)
 			VALUES($1,$2,$3,$4,$5,$6,$7)`, upID, assetID, a.UserID, req.Purpose, raw, req.SizeBytes, tmp); err != nil {
-			return httpx.ErrStorage
+			return errors.WithStack(httpx.ErrStorage)
 		}
 		return nil
 	})
@@ -213,11 +213,11 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `UPDATE upload_operations SET state='uploaded', received_size=$2, updated_at=now() WHERE id=$1`, upID, n); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		_, err := tx.Exec(r.Context(), `UPDATE media_assets SET state='uploaded', byte_size=$2, sha256=$3, updated_at=now() WHERE id=$1 AND state IN ('initiated','uploaded')`,
 			assetID, n, expectedSHA)
-		return err
+		return errors.WithStack(err)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, httpx.ErrStorage)
@@ -252,13 +252,13 @@ func (s *Service) handleComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `UPDATE upload_operations SET state='processing', updated_at=now() WHERE id=$1`, upID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE media_assets SET state='processing', updated_at=now() WHERE id=$1`, assetID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
-		return store.EnqueueJob(r.Context(), tx, "media.process", "media.process:"+upID,
-			map[string]any{"upload_id": upID, "asset_id": assetID}, time.Time{})
+		return errors.WithStack(store.EnqueueJob(r.Context(), tx, "media.process", "media.process:"+upID,
+			map[string]any{"upload_id": upID, "asset_id": assetID}, time.Time{}))
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, err)
@@ -287,10 +287,10 @@ func (s *Service) handleAbort(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `UPDATE upload_operations SET state='aborted', completed_at=now(), updated_at=now() WHERE id=$1`, upID); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		_, err := tx.Exec(r.Context(), `UPDATE media_assets SET state='deleted', updated_at=now(), delete_after=now() WHERE id=$1 AND state <> 'ready'`, assetID)
-		return err
+		return errors.WithStack(err)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, httpx.ErrStorage)
@@ -317,12 +317,12 @@ func (s *Service) canRead(ctx context.Context, assetID, user string) (bool, stri
 		return false, "", nil
 	}
 	if err != nil {
-		return false, "", httpx.ErrStorage
+		return false, "", errors.WithStack(httpx.ErrStorage)
 	}
 	if owner == user {
 		var attached bool
 		if err := s.D.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM message_attachments WHERE asset_id=$1)`, assetID).Scan(&attached); err != nil {
-			return false, "", httpx.ErrStorage
+			return false, "", errors.WithStack(httpx.ErrStorage)
 		}
 		if !attached {
 			return true, purpose, nil
@@ -343,7 +343,7 @@ func (s *Service) canRead(ctx context.Context, assetID, user string) (bool, stri
 				AND m.seq BETWEEN me.visible_from_seq AND COALESCE(me.visible_through_seq, 9223372036854775807))
 		))`, assetID, user).Scan(&ok)
 	if err != nil {
-		return false, "", httpx.ErrStorage
+		return false, "", errors.WithStack(httpx.ErrStorage)
 	}
 	return ok, purpose, nil
 }
@@ -410,7 +410,7 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 			AssetID  string `json:"asset_id"`
 		}
 		if err := json.Unmarshal(payload, &p); err != nil || p.AssetID == "" {
-			return jobs.ErrPermanent
+			return errors.WithStack(jobs.ErrPermanent)
 		}
 		var tmpPath, mime, purpose string
 		var owner string
@@ -420,10 +420,10 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 			FROM upload_operations o JOIN media_assets ma ON ma.id=o.asset_id WHERE ma.id=$1`, p.AssetID).
 			Scan(&tmpPath, &expected, &owner, &mime, &purpose, &uploadState, &assetState)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return jobs.ErrPermanent
+			return errors.WithStack(jobs.ErrPermanent)
 		}
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		// A crash/lease takeover can replay a committed result after its temp
 		// file was removed. The durable ready state is the acknowledgement.
@@ -432,38 +432,38 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 		}
 		data, err := os.ReadFile(tmpPath)
 		if err != nil {
-			return fmt.Errorf("read tmp: %w", err)
+			return errors.Wrapf(err, "read tmp")
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != hex.EncodeToString(expected) {
-			return failAsset(ctx, d, p.AssetID, p.UploadID, "sha mismatch at process time")
+			return errors.WithStack(failAsset(ctx, d, p.AssetID, p.UploadID, "sha mismatch at process time"))
 		}
 		if purpose == "chat_file" {
 			rel := filepath.Join("assets", owner, p.AssetID+".orig")
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(d.Cfg.MediaRoot, rel)), 0o750); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if err := os.WriteFile(filepath.Join(d.Cfg.MediaRoot, rel), data, 0o640); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			err = d.Store.Tx(ctx, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `INSERT INTO media_variants(asset_id,kind,relpath,mime,byte_size) VALUES($1,'original',$2,$3,$4) ON CONFLICT (asset_id,kind) DO UPDATE SET relpath=EXCLUDED.relpath`, p.AssetID, rel, mime, len(data)); err != nil {
-					return err
+					return errors.WithStack(err)
 				}
 				if _, err := tx.Exec(ctx, `UPDATE media_assets SET state='ready',ready_at=now(),updated_at=now(),relpath=$2,delete_after=now()+interval '7 days' WHERE id=$1`, p.AssetID, rel); err != nil {
-					return err
+					return errors.WithStack(err)
 				}
 				_, err := tx.Exec(ctx, `UPDATE upload_operations SET state='ready',completed_at=now(),updated_at=now() WHERE id=$1`, p.UploadID)
-				return err
+				return errors.WithStack(err)
 			})
 			if err == nil {
 				_ = os.Remove(tmpPath)
 			}
-			return err
+			return errors.WithStack(err)
 		}
 		cfg, _, err := decodeImageMeta(d, data, mime)
 		if err != nil {
-			return failAsset(ctx, d, p.AssetID, p.UploadID, "image decode failed: "+err.Error())
+			return errors.WithStack(failAsset(ctx, d, p.AssetID, p.UploadID, "image decode failed: "+err.Error()))
 		}
 		// Normalise jpeg/png before persisting: apply EXIF orientation and
 		// strip metadata (re-encode); the stored pixels equal shown pixels.
@@ -476,11 +476,11 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 		}
 		dir := filepath.Join(d.Cfg.MediaRoot, "assets", owner)
 		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		origRel := filepath.Join("assets", owner, p.AssetID+".orig")
 		if err := os.WriteFile(filepath.Join(d.Cfg.MediaRoot, origRel), data, 0o640); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		vars := []struct {
 			kind, rel, mime string
@@ -498,7 +498,7 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 				if err == nil {
 					thumbRel = filepath.Join("assets", owner, p.AssetID+".thumb.jpg")
 					if err := os.WriteFile(filepath.Join(d.Cfg.MediaRoot, thumbRel), tj, 0o640); err != nil {
-						return err
+						return errors.WithStack(err)
 					}
 					thumbMime, tw, th, thumbBytes = "image/jpeg", w, h, int64(len(tj))
 				}
@@ -518,23 +518,23 @@ func NewProcessJob(d *deps.Deps) jobs.Handler {
 				if _, err := tx.Exec(ctx, `INSERT INTO media_variants(asset_id, kind, relpath, mime, width, height, byte_size)
 					VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (asset_id, kind) DO UPDATE SET relpath=EXCLUDED.relpath`,
 					p.AssetID, v.kind, v.rel, v.mime, v.w, v.h, v.size); err != nil {
-					return err
+					return errors.WithStack(err)
 				}
 			}
 			if _, err := tx.Exec(ctx, `UPDATE media_assets SET state='ready', ready_at=now(), updated_at=now(),
 				width=$2, height=$3, relpath=$4, delete_after=now()+interval '7 days' WHERE id=$1`,
 				p.AssetID, cfg.Width, cfg.Height, origRel); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if p.UploadID != "" {
 				if _, err := tx.Exec(ctx, `UPDATE upload_operations SET state='ready', completed_at=now(), updated_at=now() WHERE id=$1`, p.UploadID); err != nil {
-					return err
+					return errors.WithStack(err)
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		_ = os.Remove(tmpPath)
 		return nil
@@ -546,7 +546,7 @@ func failAsset(ctx context.Context, d *deps.Deps, assetID, uploadID, reason stri
 	if uploadID != "" {
 		_, _ = d.Store.Pool.Exec(ctx, `UPDATE upload_operations SET state='failed', last_error=$2, updated_at=now() WHERE id=$1`, uploadID, reason)
 	}
-	return jobs.ErrPermanent
+	return errors.WithStack(jobs.ErrPermanent)
 }
 
 // NewCleanupJob reclaims expired/unreferenced media files and rows.
@@ -556,7 +556,7 @@ func NewCleanupJob(d *deps.Deps) jobs.Handler {
 		rows, err := d.Store.Pool.Query(ctx, `SELECT id, tmp_path FROM upload_operations
 			WHERE state IN ('created','writing','uploaded') AND created_at < now() - interval '24 hours'`)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		type up struct{ id, path string }
 		var ups []up
@@ -564,7 +564,7 @@ func NewCleanupJob(d *deps.Deps) jobs.Handler {
 			var u up
 			if err := rows.Scan(&u.id, &u.path); err != nil {
 				rows.Close()
-				return err
+				return errors.WithStack(err)
 			}
 			ups = append(ups, u)
 		}
@@ -583,14 +583,14 @@ func NewCleanupJob(d *deps.Deps) jobs.Handler {
 			  AND NOT EXISTS(SELECT 1 FROM users u WHERE u.avatar_asset_id=ma.id)
 			LIMIT 200`)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		var ids []string
 		for ARows.Next() {
 			var id string
 			if err := ARows.Scan(&id); err != nil {
 				ARows.Close()
-				return err
+				return errors.WithStack(err)
 			}
 			ids = append(ids, id)
 		}
@@ -608,7 +608,7 @@ func NewCleanupJob(d *deps.Deps) jobs.Handler {
 				r2.Close()
 			}
 			if _, err := d.Store.Pool.Exec(ctx, `UPDATE media_assets SET state='deleting', updated_at=now() WHERE id=$1`, id); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			for _, p := range relpaths {
 				if !strings.HasPrefix(p, "assets/") {
@@ -617,7 +617,7 @@ func NewCleanupJob(d *deps.Deps) jobs.Handler {
 				_ = os.Remove(filepath.Join(d.Cfg.MediaRoot, p))
 			}
 			if _, err := d.Store.Pool.Exec(ctx, `UPDATE media_assets SET state='deleted', updated_at=now() WHERE id=$1`, id); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		return nil
@@ -635,7 +635,7 @@ func decodeImageMeta(d *deps.Deps, data []byte, mime string) (imgMeta, image.Ima
 	case "image/png":
 		cfg, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			return imgMeta{}, nil, err
+			return imgMeta{}, nil, errors.WithStack(err)
 		}
 		if int64(cfg.Width)*int64(cfg.Height) > int64(d.Cfg.Resource.MediaMaxPixels) {
 			return imgMeta{}, nil, errors.New("pixel budget exceeded")
@@ -644,7 +644,7 @@ func decodeImageMeta(d *deps.Deps, data []byte, mime string) (imgMeta, image.Ima
 	case "image/jpeg":
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			return imgMeta{}, nil, err
+			return imgMeta{}, nil, errors.WithStack(err)
 		}
 		if int64(cfg.Width)*int64(cfg.Height) > int64(d.Cfg.Resource.MediaMaxPixels) {
 			return imgMeta{}, nil, errors.New("pixel budget exceeded")
@@ -657,7 +657,7 @@ func decodeImageMeta(d *deps.Deps, data []byte, mime string) (imgMeta, image.Ima
 			if mime == "image/webp" && len(data) > 16 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
 				return imgMeta{}, nil, nil
 			}
-			return imgMeta{}, nil, err
+			return imgMeta{}, nil, errors.WithStack(err)
 		}
 		if int64(cfg.Width)*int64(cfg.Height) > int64(d.Cfg.Resource.MediaMaxPixels) {
 			return imgMeta{}, nil, errors.New("pixel budget exceeded")
@@ -726,7 +726,7 @@ func makeThumbnail(img image.Image, maxDim int) ([]byte, int, int, error) {
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, errors.WithStack(err)
 	}
 	return buf.Bytes(), tw, th, nil
 }

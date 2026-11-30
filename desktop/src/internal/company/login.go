@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 type CaptchaConfig struct {
@@ -51,7 +52,7 @@ func (c *Client) authJSON(ctx context.Context, base, path string, body any, outp
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -69,9 +70,9 @@ func (c *Client) authJSON(ctx context.Context, base, path string, body any, outp
 	if response.StatusCode != http.StatusOK {
 		switch response.StatusCode {
 		case http.StatusNotFound:
-			return errAuthNotFound
+			return errors.WithStack(errAuthNotFound)
 		case 401:
-			return errAuthUnauthorized
+			return errors.WithStack(errAuthUnauthorized)
 		case 429:
 			return errors.New("尝试次数过多，请稍后重试 / Too many attempts; try again later")
 		case 400, 403:
@@ -108,10 +109,10 @@ func (c *Client) signInOptions(ctx context.Context, base string, needCaptcha boo
 			return identity, CaptchaConfig{Canonical: status.Mode == "canonical"}, nil
 		}
 	} else if !errors.Is(err, errAuthUnauthorized) && !errors.Is(err, errAuthNotFound) {
-		return identity, config, err
+		return identity, config, errors.WithStack(err)
 	}
 	if _, err = c.CheckServer(ctx, base); err != nil {
-		return identity, config, err
+		return identity, config, errors.WithStack(err)
 	}
 	err = c.authJSON(ctx, base, "/api/auth/captcha", nil, &config)
 	config.Canonical = false
@@ -121,35 +122,35 @@ func (c *Client) signInOptions(ctx context.Context, base string, needCaptcha boo
 	if err == nil && identity.Mode == "" {
 		identity.Mode = "standalone"
 	}
-	return identity, config, err
+	return identity, config, errors.WithStack(err)
 }
 
 func (c *Client) IdentityMode(ctx context.Context, base string) (IdentityStatus, error) {
 	status, _, err := c.signInOptions(ctx, base, false)
-	return status, err
+	return status, errors.WithStack(err)
 }
 
 func (c *Client) LoginConfig(ctx context.Context, raw string) (CaptchaConfig, error) {
 	base, err := ServerAddress(raw)
 	if err != nil {
-		return CaptchaConfig{}, err
+		return CaptchaConfig{}, errors.WithStack(err)
 	}
 	_, config, err := c.signInOptions(ctx, base, true)
-	return config, err
+	return config, errors.WithStack(err)
 }
 
 func (c *Client) Login(ctx context.Context, input LoginInput) (string, LoginResult, error) {
 	var result LoginResult
 	base, err := ServerAddress(input.Address)
 	if err != nil {
-		return "", result, err
+		return "", result, errors.WithStack(err)
 	}
 	if strings.TrimSpace(input.Username) == "" || input.Password == "" || len(input.Username) > 320 || len(input.Password) > 4096 || len(input.CaptchaToken) > 4096 {
 		return "", result, errors.New("请填写有效的账号和密码 / Enter your username and password")
 	}
 	status, err := c.IdentityMode(ctx, base)
 	if err != nil {
-		return "", result, err
+		return "", result, errors.WithStack(err)
 	}
 	if status.Mode == "canonical" {
 		return "", result, errors.New("请在工作台完成账号登录 / Continue in the workspace to sign in")
@@ -160,5 +161,5 @@ func (c *Client) Login(ctx context.Context, input LoginInput) (string, LoginResu
 	if err == nil && result.AccessToken == "" {
 		err = errors.New("服务器未返回登录凭证 / Missing login session")
 	}
-	return base, result, err
+	return base, result, errors.WithStack(err)
 }

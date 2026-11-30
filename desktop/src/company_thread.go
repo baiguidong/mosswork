@@ -3,12 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 var companyCreateThreadTimeout = 30 * time.Second
@@ -29,7 +30,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 		"execution_mode": "local",
 	})
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	if a.workspaceNonce != nonce || a.companyURL != base {
@@ -51,7 +52,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 	if err != nil {
 		switch err.Error() {
 		case "device_session_expired", "device_disconnected", "device_unpaired", "device_reconnecting_timeout":
-			return nil, &devicePreparationError{err}
+			return nil, errors.WithStack(&devicePreparationError{err})
 		}
 		if input.RequestID != "" {
 			return nil, errors.New("thread_create_unconfirmed")
@@ -67,7 +68,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 		}
 		reason := companyThreadErrorReason(status, response)
 		if status == http.StatusUnauthorized && reason == "device_session_expired" {
-			return nil, &devicePreparationError{errors.New(reason)}
+			return nil, errors.WithStack(&devicePreparationError{errors.New(reason)})
 		}
 		return nil, errors.New(reason)
 	}
@@ -76,7 +77,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 		if input.RequestID != "" {
 			return nil, errors.New("thread_create_unconfirmed")
 		}
-		return nil, fmt.Errorf("company_runtime_invalid_response: %w", err)
+		return nil, errors.Wrapf(err, "company_runtime_invalid_response")
 	}
 	return result, nil
 }

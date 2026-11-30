@@ -36,10 +36,9 @@
 FROM node:20-slim AS frontend-builder
 
 ARG NPM_REGISTRY=
-# Node heap ceiling for the vite build. Lower this (e.g. 1024) on low-memory
-# build hosts (< 4G RAM) to avoid OOM kills — the value only caps the max,
-# it is not pre-allocated.
-ARG NODE_MAX_OLD_SPACE_SIZE=2048
+# Source maps require additional heap during Vite chunk rendering. This is a
+# ceiling, not a pre-allocation; build hosts also need memory for other processes.
+ARG NODE_MAX_OLD_SPACE_SIZE=4096
 WORKDIR /build/dashboard
 
 COPY dashboard/package.json dashboard/package-lock.json ./

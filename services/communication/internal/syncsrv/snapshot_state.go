@@ -3,8 +3,8 @@ package syncsrv
 import (
 	"context"
 	"encoding/json"
-
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 )
 
 type snapshotEntry struct {
@@ -17,7 +17,7 @@ type snapshotEntry struct {
 // No password, session or provider credential is copied into snapshot data.
 func snapshotEntries(ctx context.Context, tx pgx.Tx, user string) ([]snapshotEntry, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	queries := []struct{ kind, sql string }{
 		{"profile.updated", `SELECT u.id,jsonb_build_object('user_id',u.id,'nickname',u.nickname,'avatar_icon',u.avatar_icon,'avatar_url',u.avatar_url,'avatar_asset_id',u.avatar_asset_id,'job_title_id',u.job_title_id,'job_title',j.name) FROM users u LEFT JOIN job_titles j ON j.id=u.job_title_id WHERE u.id=$1`},
@@ -64,20 +64,20 @@ func snapshotEntries(ctx context.Context, tx pgx.Tx, user string) ([]snapshotEnt
 	for _, query := range queries {
 		rows, err := tx.Query(ctx, query.sql, user)
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		for rows.Next() {
 			entry := snapshotEntry{Type: query.kind}
 			if err := rows.Scan(&entry.ID, &entry.Payload); err != nil {
 				rows.Close()
-				return nil, err
+				return nil, errors.WithStack(err)
 			}
 			entries = append(entries, entry)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 	}
 	return entries, nil

@@ -8,6 +8,8 @@
 
 需要 Python 3.12+、uv。日常开发与 Docker 构建使用 Node.js 20（见 `mise.toml`）；桌面便携包本地重建脚本当前使用 Node.js 24。通信服务的 Go 版本见 `services/communication/go.mod`；桌面构建工具见 `desktop/README.md`（English）。
 
+前端生产构建包含用于 F12 错误诊断的 source map。Node 堆上限设为 4 GiB，构建机器还需为操作系统及其他进程预留内存；直接运行 npm 构建时可设置 `NODE_OPTIONS=--max-old-space-size=4096`。
+
 ```sh
 uv sync --locked
 npm --prefix dashboard ci

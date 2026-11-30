@@ -2,13 +2,13 @@ package desktopupdate
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -40,7 +40,7 @@ func New(version string, provider updater.Provider, quit, changed func()) (*Mana
 	m.engine = updater.New(m)
 	if err := m.engine.Init(updater.Config{CurrentVersion: version,
 		Providers: []updater.Provider{provider}, Window: updater.WindowNone}); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return m, nil
 }
@@ -69,7 +69,7 @@ func (m *Manager) Check(ctx context.Context) error {
 	m.status.LatestVersion, m.status.Written, m.status.Total = "", 0, 0
 	m.mu.Unlock()
 	_, err := m.engine.Check(ctx)
-	return err
+	return errors.WithStack(err)
 }
 
 func (m *Manager) Download(ctx context.Context) error {
@@ -81,7 +81,7 @@ func (m *Manager) Download(ctx context.Context) error {
 		return nil
 	}
 	m.clearError()
-	return m.engine.DownloadAndInstall(ctx)
+	return errors.WithStack(m.engine.DownloadAndInstall(ctx))
 }
 
 // Restart calls the application's task-admission guard immediately before the
@@ -91,12 +91,12 @@ func (m *Manager) Restart(ctx context.Context, guard func() error) error {
 	m.operation.Lock()
 	defer m.operation.Unlock()
 	if m.engine.State() != updater.StateReady {
-		return updater.ErrNotReady
+		return errors.WithStack(updater.ErrNotReady)
 	}
 	m.clearError()
 	if err := guard(); err != nil {
 		m.fail("busy", err)
-		return err
+		return errors.WithStack(err)
 	}
 	executable, err := os.Executable()
 	if err == nil {
@@ -104,12 +104,12 @@ func (m *Manager) Restart(ctx context.Context, guard func() error) error {
 	}
 	if err != nil {
 		m.fail("location", err)
-		return err
+		return errors.WithStack(err)
 	}
 	if err = m.engine.Restart(ctx); err != nil {
 		m.fail("install", err)
 	}
-	return err
+	return errors.WithStack(err)
 }
 
 // Close removes only this manager's uncommitted staging directory. Cancel
@@ -126,14 +126,14 @@ func (m *Manager) Close() {
 func writableTarget(target string) error {
 	probe, err := os.CreateTemp(filepath.Dir(target), ".mosswork-update-write-*")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	name := probe.Name()
 	if err = probe.Close(); err != nil {
 		_ = os.Remove(name)
-		return err
+		return errors.WithStack(err)
 	}
-	return os.Remove(name)
+	return errors.WithStack(os.Remove(name))
 }
 
 func (m *Manager) clearError() {

@@ -1,9 +1,11 @@
 package main
 
 import (
-	"net/url"
 	"mosswork.desktop/internal/companyui"
+	"net/url"
 	"path/filepath"
+
+	"github.com/pkg/errors"
 )
 
 // Caller holds companyMu; server identity remains the real company origin.
@@ -20,11 +22,11 @@ func (a *App) companyUIEntry(base, fragment string) (string, error) {
 	if a.companyUI == nil || a.companyUI.Base != base {
 		bundle, err := assets.ReadFile("assets/company-dashboard.zip")
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		next, err := companyui.Start(base, bundle, filepath.Join(mossworkHome(), "company-ui"))
 		if err != nil {
-			return "", err
+			return "", errors.WithStack(err)
 		}
 		if a.companyUI != nil {
 			a.companyUI.Close()
@@ -33,7 +35,7 @@ func (a *App) companyUIEntry(base, fragment string) (string, error) {
 	}
 	entry, err := url.Parse(a.companyUI.Entry(fragment))
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	query := entry.Query()
 	query.Set("ui_locale", string(a.store.get().Locale))

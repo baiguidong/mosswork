@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/pkg/errors"
 )
 
 func textExtension(path string) bool {
@@ -35,7 +36,7 @@ func readDocument(path string, data []byte) (string, error) {
 	}
 	files, err := archiveXML(data)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if ext == ".docx" {
 		return documentText(files["word/document.xml"])
@@ -85,7 +86,7 @@ func documentText(b []byte) (string, error) {
 	var out strings.Builder
 	for {
 		tok, err := dec.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -222,7 +223,7 @@ func writeDocument(path, content string) ([]byte, error) {
 				_ = w.Write(row)
 			}
 			w.Flush()
-			return b.Bytes(), w.Error()
+			return b.Bytes(), errors.WithStack(w.Error())
 		}
 		return []byte(content), nil
 	}
@@ -267,14 +268,14 @@ func writeDocument(path, content string) ([]byte, error) {
 	for name, content := range parts {
 		w, err := z.Create(name)
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		if _, err = w.Write([]byte(content)); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 	}
 	if err := z.Close(); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return b.Bytes(), nil
 }

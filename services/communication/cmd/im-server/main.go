@@ -3,24 +3,26 @@ package main
 import (
 	"context"
 	"flag"
-	"log/slog"
-	"net/http"
 	"mosswork/communication/internal/config"
 	"mosswork/communication/internal/deps"
 	"mosswork/communication/internal/httpx"
 	"mosswork/communication/internal/idgen"
+	"mosswork/communication/internal/observability"
 	"mosswork/communication/internal/serverapp"
 	"mosswork/communication/internal/store"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/pkg/errors"
 )
 
 func main() {
 	migrate := flag.Bool("migrate", false, "apply communication migrations and exit")
 	flag.Parse()
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	log := observability.NewLogger("info", os.Stdout)
 	cfg, e := config.Load()
 	if e != nil {
 		log.Error("configuration failed", "error", e)
@@ -59,7 +61,7 @@ func main() {
 		defer stop()
 		_ = srv.Shutdown(c)
 	}()
-	if e = srv.ListenAndServe(); e != nil && e != http.ErrServerClosed {
+	if e = srv.ListenAndServe(); e != nil && !errors.Is(e, http.ErrServerClosed) {
 		log.Error("server failed", "error", e)
 		os.Exit(2)
 	}

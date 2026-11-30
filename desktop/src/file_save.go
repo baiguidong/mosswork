@@ -3,11 +3,11 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -56,13 +56,13 @@ func (a *App) SaveBlobFile(filename, encoded string) (string, error) {
 		AttachToWindow(a.window).
 		PromptForSingleSelection()
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if path == "" {
 		return "", nil
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	return path, nil
 }

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pkg/errors"
 
 	"mosswork/communication/internal/idgen"
 	"mosswork/communication/migrations"
@@ -34,7 +34,7 @@ type Store struct {
 func Open(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("database url: %w", err)
+		return nil, errors.Wrapf(err, "database url")
 	}
 	cfg.MaxConns = maxConns
 	cfg.MinConns = 1
@@ -43,13 +43,13 @@ func Open(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	cfg.HealthCheckPeriod = 30 * time.Second
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return &Store{Pool: pool}, nil
 }
@@ -71,18 +71,18 @@ func (s *Store) Healthy(ctx context.Context) bool {
 func (s *Store) Migrate(ctx context.Context) ([]int64, error) {
 	if _, err := s.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version bigint PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	entries, err := migrations.FS.ReadDir(".")
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	var maximum int64
 	for _, entry := range entries {
 		var v int64
 		if !entry.IsDir() && len(entry.Name()) > 4 && entry.Name()[len(entry.Name())-4:] == ".sql" {
 			if _, e := fmt.Sscanf(entry.Name(), "%04d_", &v); e != nil {
-				return nil, e
+				return nil, errors.WithStack(e)
 			}
 			if v > maximum {
 				maximum = v
@@ -91,10 +91,10 @@ func (s *Store) Migrate(ctx context.Context) ([]int64, error) {
 	}
 	var applied int64
 	if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&applied); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	if applied > maximum {
-		return nil, fmt.Errorf("database has a newer communication schema")
+		return nil, errors.Errorf("database has a newer communication schema")
 	}
 	var versions []int64
 	for _, e := range entries {
@@ -103,41 +103,41 @@ func (s *Store) Migrate(ctx context.Context) ([]int64, error) {
 		}
 		var v int64
 		if _, err := fmt.Sscanf(e.Name(), "%04d_", &v); err != nil {
-			return nil, fmt.Errorf("migration %s: bad name", e.Name())
+			return nil, errors.Errorf("migration %s: bad name", e.Name())
 		}
 		var exists bool
 		if err := s.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)", v).Scan(&exists); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		if exists {
 			continue
 		}
 		body, err := migrations.FS.ReadFile(e.Name())
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(724001)"); err != nil { // global migration lock
-				return err
+				return errors.WithStack(err)
 			}
 			if _, err := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version bigint PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			var already bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, v).Scan(&already); err != nil {
-				return err
+				return errors.WithStack(err)
 			}
 			if already {
 				return nil
 			}
 			if _, err := tx.Exec(ctx, string(body)); err != nil {
-				return fmt.Errorf("migration %s: %w", e.Name(), err)
+				return errors.Wrapf(err, "migration %s", e.Name())
 			}
 			_, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version) VALUES($1)", v)
-			return err
+			return errors.WithStack(err)
 		})
 		if err != nil {
-			return versions, err
+			return versions, errors.WithStack(err)
 		}
 		versions = append(versions, v)
 	}
@@ -182,10 +182,10 @@ var shapeChecks = []struct {
 func (s *Store) CheckShape(ctx context.Context) error {
 	var version, count int
 	if e := s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(version),0),count(*) FROM schema_migrations`).Scan(&version, &count); e != nil {
-		return e
+		return errors.WithStack(e)
 	}
 	if version != 16 || count != 16 {
-		return fmt.Errorf("communication schema version mismatch; apply the matching migrations without rebuilding data")
+		return errors.Errorf("communication schema version mismatch; apply the matching migrations without rebuilding data")
 	}
 
 	for _, c := range shapeChecks {
@@ -200,7 +200,7 @@ func (s *Store) CheckShape(ctx context.Context) error {
 				c.table, c.column).Scan(&found)
 		}
 		if err != nil {
-			return fmt.Errorf("check schema shape: %w", err)
+			return errors.Wrapf(err, "check schema shape")
 		}
 		if found == c.want {
 			continue
@@ -209,7 +209,7 @@ func (s *Store) CheckShape(ctx context.Context) error {
 		if found {
 			verb = "仍存在"
 		}
-		return fmt.Errorf("数据库结构与当前二进制不一致（%s%s）；请检查通信服务迁移与部署版本；禁止自动重建生产数据库", c.desc, verb)
+		return errors.Errorf("数据库结构与当前二进制不一致（%s%s）；请检查通信服务迁移与部署版本；禁止自动重建生产数据库", c.desc, verb)
 	}
 	return nil
 }
@@ -228,7 +228,7 @@ func retryableTxErr(err error) bool {
 // serialization failures/deadlocks. fn is re-run with the SAME inputs; callers
 // must keep idempotency decisions inside the transaction.
 func (s *Store) Tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return s.TxLevel(ctx, "", fn)
+	return errors.WithStack(s.TxLevel(ctx, "", fn))
 }
 
 // TxLevel additionally sets a transaction isolation level when non-empty.
@@ -237,12 +237,12 @@ func (s *Store) TxLevel(ctx context.Context, level string, fn func(pgx.Tx) error
 	for attempt := 0; attempt < 5; attempt++ {
 		tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if level != "" {
 			if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL "+level); err != nil {
 				_ = tx.Rollback(ctx)
-				return err
+				return errors.WithStack(err)
 			}
 		}
 		// Version one serializes organization changes with conversation mutations.
@@ -257,7 +257,7 @@ func (s *Store) TxLevel(ctx context.Context, level string, fn func(pgx.Tx) error
 				time.Sleep(time.Duration(10<<attempt) * time.Millisecond)
 				continue
 			}
-			return err
+			return errors.WithStack(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			if retryableTxErr(err) && attempt < 4 {
@@ -265,14 +265,14 @@ func (s *Store) TxLevel(ctx context.Context, level string, fn func(pgx.Tx) error
 				time.Sleep(time.Duration(10<<attempt) * time.Millisecond)
 				continue
 			}
-			return err
+			return errors.WithStack(err)
 		}
 		return nil
 	}
 	if last == nil {
 		last = errors.New("transaction retries exhausted")
 	}
-	return last
+	return errors.WithStack(last)
 }
 
 // ---------------------------------------------------------------- locks
@@ -280,7 +280,7 @@ func (s *Store) TxLevel(ctx context.Context, level string, fn func(pgx.Tx) error
 // AdvisoryXactLock takes a transaction-scoped advisory lock on an int64 key.
 func AdvisoryXactLock(ctx context.Context, tx pgx.Tx, key int64) error {
 	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", key)
-	return err
+	return errors.WithStack(err)
 }
 
 // PairKey hashes an unordered user pair into a stable int64 (locks in sorted order).
@@ -297,7 +297,7 @@ func PairKey(a, b string) int64 {
 
 // LockFriendPair locks the unordered pair for relationship transitions.
 func LockFriendPair(ctx context.Context, tx pgx.Tx, a, b string) error {
-	return AdvisoryXactLock(ctx, tx, PairKey(a, b))
+	return errors.WithStack(AdvisoryXactLock(ctx, tx, PairKey(a, b)))
 }
 
 // LockConversation locks the conversation row (seq allocator + membership ops).
@@ -315,7 +315,7 @@ func LockAssets(ctx context.Context, tx pgx.Tx, assetIDs []string) ([]string, er
 		var got string
 		err := tx.QueryRow(ctx, `SELECT id FROM media_assets WHERE id=$1 FOR UPDATE`, id).Scan(&got)
 		if err != nil {
-			return ids, err
+			return ids, errors.WithStack(err)
 		}
 	}
 	return ids, nil
@@ -330,10 +330,10 @@ func LockUserSync(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]
 	for _, uid := range ids {
 		var c int64
 		if _, err := tx.Exec(ctx, `INSERT INTO user_sync_heads(user_id) VALUES($1) ON CONFLICT DO NOTHING`, uid); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		if err := tx.QueryRow(ctx, `SELECT counter FROM user_sync_heads WHERE user_id=$1 FOR UPDATE`, uid).Scan(&c); err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
 		out[uid] = c
 	}
@@ -345,29 +345,29 @@ func LockUserSync(ctx context.Context, tx pgx.Tx, userIDs []string) (map[string]
 func EmitSync(ctx context.Context, tx pgx.Tx, userID, typ, objectID string, version int64, payload any) (int64, error) {
 	var c int64
 	if _, err := tx.Exec(ctx, `INSERT INTO user_sync_heads(user_id) VALUES($1) ON CONFLICT DO NOTHING`, userID); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if err := tx.QueryRow(ctx, `SELECT counter FROM user_sync_heads WHERE user_id=$1 FOR UPDATE`, userID).Scan(&c); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	c++
 	raw := []byte("{}")
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return 0, err
+			return 0, errors.WithStack(err)
 		}
 		raw = b
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO user_sync_events(user_id, seq, type, object_id, version, payload)
 		VALUES($1,$2,$3,$4,$5,$6)`, userID, c, typ, objectID, version, raw); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE user_sync_heads SET counter=$2, updated_at=now() WHERE user_id=$1`, userID, c); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	if err := EnqueueDelivery(ctx, tx, "sync_wakeup", userID, "sync:"+userID+":"+BigStr(c), map[string]any{"user_id": userID}, time.Time{}); err != nil {
-		return 0, err
+		return 0, errors.WithStack(err)
 	}
 	return c, nil
 }
@@ -376,7 +376,7 @@ func EmitSync(ctx context.Context, tx pgx.Tx, userID, typ, objectID string, vers
 func NextSeq(ctx context.Context, tx pgx.Tx, convID string) (int64, error) {
 	var seq int64
 	err := tx.QueryRow(ctx, `UPDATE conversations SET last_seq = last_seq + 1, updated_at = now() WHERE id=$1 RETURNING last_seq`, convID).Scan(&seq)
-	return seq, err
+	return seq, errors.WithStack(err)
 }
 
 // EnqueueJob inserts a background job (skips duplicates on work_key).
@@ -385,14 +385,14 @@ func EnqueueJob(ctx context.Context, tx pgx.Tx, kind, workKey string, payload an
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		raw = b
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO background_jobs(id, kind, work_key, payload, next_attempt_at)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT (work_key) DO NOTHING`,
 		idgen.New("job"), kind, workKey, raw, nextUTC(next))
-	return err
+	return errors.WithStack(err)
 }
 
 // EnqueueDelivery inserts a delivery outbox row (skips duplicates).
@@ -401,14 +401,14 @@ func EnqueueDelivery(ctx context.Context, tx pgx.Tx, kind, recipient, workKey st
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		raw = b
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO delivery_outbox(id, kind, recipient_user_id, work_key, payload, next_attempt_at)
 		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (work_key) DO NOTHING`,
 		idgen.New("obx"), kind, recipient, workKey, raw, nextUTC(next))
-	return err
+	return errors.WithStack(err)
 }
 
 func nextUTC(t time.Time) time.Time {
@@ -431,7 +431,7 @@ func (s *Store) MaintenancePaused(ctx context.Context) bool {
 func SetMaintenanceFlag(ctx context.Context, pool *pgxpool.Pool, paused bool) error {
 	_, err := pool.Exec(ctx, `INSERT INTO kv_settings(key,value) VALUES('maintenance', jsonb_build_object('paused',$1::bool, 'updated_at', now()))
 		ON CONFLICT (key) DO UPDATE SET value=jsonb_build_object('paused',$1::bool, 'updated_at', now()), updated_at=now()`, paused)
-	return err
+	return errors.WithStack(err)
 }
 
 // Heartbeat updates this instance's write gauge for the CLI backup window.
@@ -442,7 +442,7 @@ func (s *Store) Heartbeat(ctx context.Context, instanceID string, inFlight int, 
 		defer s.writeAdmission.Unlock()
 		paused, err := s.maintenanceState(ctx)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		accepting = accepting && !paused
 	} else {
@@ -452,7 +452,7 @@ func (s *Store) Heartbeat(ctx context.Context, instanceID string, inFlight int, 
 		VALUES($1,$2,$3, now())
 		ON CONFLICT (instance_id) DO UPDATE SET writes_in_flight=$2, accepting=$3, updated_at=now()`,
 		instanceID, inFlight, accepting)
-	return err
+	return errors.WithStack(err)
 }
 
 // BigStr serializes int64 counters per the 64-bit-as-string contract.

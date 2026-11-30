@@ -1,4 +1,12 @@
 {
+  "errorDiagnostics": {
+    "title": "Error diagnostics",
+    "description": "View the latest 200 errors and exception chains from this server process and browser tab. Restarting or reloading clears the cache; server and desktop runtime logs retain history. Common credentials are redacted; original errors may contain business data. Server records are restricted to administrators. No telemetry configuration is required.",
+    "refresh": "Refresh errors",
+    "empty": "No error records",
+    "client": "Client",
+    "truncated": "This record is too long to display in full. See the log file for the complete record."
+  },
   "devices": {
     "toolLocation": "Tool location",
     "location_server": "Server",

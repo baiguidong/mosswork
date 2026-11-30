@@ -3,19 +3,26 @@ package httpx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
 
 	"mosswork/communication/internal/idgen"
+	"mosswork/communication/internal/observability"
+
+	"github.com/pkg/errors"
 )
 
 type ctxKeyType string
 
 // RequestIDKey carries the per-request id through contexts.
 const RequestIDKey ctxKeyType = "request_id"
+const ErrorLoggerKey ctxKeyType = "error_logger"
 
 // RequestID returns the active request id (or a fresh one).
 func RequestID(ctx context.Context) string {
@@ -38,6 +45,22 @@ func WriteData(w http.ResponseWriter, r *http.Request, status int, data any) {
 
 // WriteError emits the error envelope with the stable code.
 func WriteError(w http.ResponseWriter, r *http.Request, e *Error) {
+	writeError(w, r, e, e)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, e *Error, cause error) {
+	if e.Status >= 500 {
+		logger, _ := r.Context().Value(ErrorLoggerKey).(*slog.Logger)
+		if logger == nil {
+			logger = slog.Default()
+		}
+		var traced interface{ StackTrace() errors.StackTrace }
+		stack, kind := string(debug.Stack()), "response_boundary"
+		if errors.As(cause, &traced) {
+			stack, kind = fmt.Sprintf("%+v", cause), "error_origin"
+		}
+		logger.Error("HTTP request failed", "request_id", RequestID(r.Context()), "method", r.Method, "path", r.URL.Path, "code", e.Code, "error", observability.Redact(cause.Error()), "stack_kind", kind, "stack", observability.Redact(stack))
+	}
 	setCommon(w, r)
 	if e.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
@@ -55,7 +78,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, e *Error) {
 
 // WriteErrorOf maps any error through AsError.
 func WriteErrorOf(w http.ResponseWriter, r *http.Request, err error) {
-	WriteError(w, r, AsError(err))
+	writeError(w, r, AsError(err), err)
 }
 
 func setCommon(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +94,7 @@ func setCommon(w http.ResponseWriter, r *http.Request) {
 // DecodeJSON reads at most maxBytes of strict JSON (unknown fields rejected).
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) error {
 	if r.Body == nil {
-		return ErrInvalidRequest.WithMessage("缺少请求体")
+		return errors.WithStack(ErrInvalidRequest.WithMessage("缺少请求体"))
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	defer r.Body.Close()
@@ -80,19 +103,19 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) e
 	if err := d.Decode(v); err != nil {
 		var maxErr *http.MaxBytesError
 		if e, ok := err.(*json.UnmarshalTypeError); ok && e != nil {
-			return ErrInvalidRequest.WithMessage("字段类型错误：" + e.Field)
+			return errors.WithStack(ErrInvalidRequest.WithMessage("字段类型错误：" + e.Field))
 		}
 		if errorsAsMax(err, &maxErr) {
-			return ErrTooLarge
+			return errors.WithStack(ErrTooLarge)
 		}
-		if err == io.EOF {
-			return ErrInvalidRequest.WithMessage("缺少请求体")
+		if errors.Is(err, io.EOF) {
+			return errors.WithStack(ErrInvalidRequest.WithMessage("缺少请求体"))
 		}
-		return ErrInvalidRequest.WithMessage("请求 JSON 无效")
+		return errors.WithStack(ErrInvalidRequest.WithMessage("请求 JSON 无效"))
 	}
 	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return ErrInvalidRequest.WithMessage("请求包含多余 JSON 数据")
+	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.WithStack(ErrInvalidRequest.WithMessage("请求包含多余 JSON 数据"))
 	}
 	return nil
 }
@@ -101,7 +124,7 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) e
 func DecodeJSONLenient(r *http.Request, v any, maxBytes int64) error {
 	r.Body = http.MaxBytesReader(nil, r.Body, maxBytes)
 	defer r.Body.Close()
-	return json.NewDecoder(r.Body).Decode(v)
+	return errors.WithStack(json.NewDecoder(r.Body).Decode(v))
 }
 
 func errorsAsMax(err error, target **http.MaxBytesError) bool {

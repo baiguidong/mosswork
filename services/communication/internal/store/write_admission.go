@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
-
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 )
 
 var ErrMaintenance = errors.New("write admission paused for backup")
@@ -15,7 +14,7 @@ func (s *Store) maintenanceState(ctx context.Context) (bool, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return paused, err
+	return paused, errors.WithStack(err)
 }
 
 // BeginWrite covers the whole HTTP mutation or worker, including file IO.
@@ -31,9 +30,9 @@ func (s *Store) BeginWrite(ctx context.Context) (func(), error) {
 	if err != nil || paused {
 		release()
 		if err != nil {
-			return nil, err
+			return nil, errors.WithStack(err)
 		}
-		return nil, ErrMaintenance
+		return nil, errors.WithStack(ErrMaintenance)
 	}
 	return release, nil
 }

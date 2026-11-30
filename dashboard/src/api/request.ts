@@ -1,3 +1,8 @@
+import {
+  diagnosticFetch,
+  diagnosticHttpError,
+  diagnosticBody,
+} from "./diagnosticRequest";
 import { getApiUrl } from "./config";
 import i18n from "../i18n";
 import { markNavigatingAway } from "../utils/reloadOnStaleChunk";
@@ -436,7 +441,7 @@ export async function request<T = unknown>(
   const headers = buildHeaders(path, options.headers);
   const requestToken = tokenFromHeaders(headers);
 
-  const response = await fetch(url, {
+  const response = await diagnosticFetch(url, {
     ...options,
     headers,
   });
@@ -455,11 +460,7 @@ export async function request<T = unknown>(
       );
     }
     const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw diagnosticHttpError(response, text);
   }
 
   if (response.status === 204) {
@@ -471,7 +472,7 @@ export async function request<T = unknown>(
     return (await response.text()) as unknown as T;
   }
 
-  return (await response.json()) as T;
+  return (await diagnosticBody(response, () => response.json())) as T;
 }
 
 /**
@@ -494,7 +495,7 @@ export async function requestBlob(
     ...(options.headers as Record<string, string>),
   };
   const requestToken = tokenFromHeaders(headers);
-  const response = await fetch(url, {
+  const response = await diagnosticFetch(url, {
     ...options,
     headers,
   });
@@ -508,11 +509,7 @@ export async function requestBlob(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw diagnosticHttpError(response, text);
   }
 
   const total = Number(response.headers.get("content-length")) || 0;
@@ -521,7 +518,9 @@ export async function requestBlob(
     const chunks: BlobPart[] = [];
     let loaded = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await diagnosticBody(response, () =>
+        reader.read(),
+      );
       if (done) break;
       if (value) {
         chunks.push(value as unknown as BlobPart);
@@ -532,7 +531,7 @@ export async function requestBlob(
     return new Blob(chunks);
   }
 
-  return response.blob();
+  return diagnosticBody(response, () => response.blob());
 }
 
 /**
@@ -551,7 +550,7 @@ export async function probeAuthResource(
     ...(options.headers as Record<string, string>),
   };
   const requestToken = tokenFromHeaders(headers);
-  const response = await fetch(url, {
+  const response = await diagnosticFetch(url, {
     ...options,
     headers,
   });
@@ -565,11 +564,7 @@ export async function probeAuthResource(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw diagnosticHttpError(response, text);
   }
 
   try {
@@ -595,7 +590,7 @@ export async function requestStream(
     ...(options.headers as Record<string, string>),
   };
   const requestToken = tokenFromHeaders(headers);
-  const response = await fetch(url, {
+  const response = await diagnosticFetch(url, {
     ...options,
     headers,
   });
@@ -609,11 +604,7 @@ export async function requestStream(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw diagnosticHttpError(response, text);
   }
 
   if (!response.body) {
@@ -650,6 +641,7 @@ export async function requestUpload<T = unknown>(
       : {}),
   });
   const method = options.method ?? "POST";
+  const caller = new Error("Upload initiated here");
 
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -701,6 +693,8 @@ export async function requestUpload<T = unknown>(
         if (renewed) {
           responseHeaders.set(ACCESS_TOKEN_RESPONSE_HEADER, renewed);
         }
+        const requestId = xhr.getResponseHeader("X-mosswork-Request-Id");
+        if (requestId) responseHeaders.set("X-mosswork-Request-Id", requestId);
         const response = new Response(responseText, {
           status,
           headers: responseHeaders,
@@ -721,14 +715,7 @@ export async function requestUpload<T = unknown>(
         applyRenewedAccessToken(response, requestToken);
 
         if (!response.ok) {
-          // Same shape as request() so parseApiError() can read the error envelope.
-          reject(
-            new Error(
-              `Upload failed: ${status}${
-                responseText ? ` - ${responseText}` : ""
-              }`,
-            ),
-          );
+          reject(diagnosticHttpError(response, responseText, caller));
           return;
         }
 
@@ -740,7 +727,11 @@ export async function requestUpload<T = unknown>(
       })();
     };
 
-    xhr.onerror = () => reject(new Error("Network error"));
+    xhr.onerror = () => {
+      const error = new Error("Network error");
+      console.error("[Upload transport failure]", caller, error);
+      reject(error);
+    };
     xhr.onabort = () =>
       reject(new DOMException("The operation was aborted.", "AbortError"));
 

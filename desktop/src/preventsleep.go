@@ -1,5 +1,7 @@
 package main
 
+import "github.com/pkg/errors"
+
 import "sync"
 
 type sleepGuard struct {
@@ -17,7 +19,7 @@ func (g *sleepGuard) set(enabled bool) error {
 		}
 		stop, err := startSleepInhibitor()
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		g.stopFn = stop
 		return nil

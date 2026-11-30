@@ -25,7 +25,7 @@ func (l *connectionEventListener) DispatchWailsEvent(event *application.CustomEv
 	}
 	if locale, ok := parseWindowLocaleEvent(event.Name); ok {
 		if _, err := l.app.SaveLoginLocale(locale); err != nil {
-			log.Printf("save interface language: %v", err)
+			log.Printf("save interface language: %v", formatDesktopError(err))
 		}
 		return
 	}

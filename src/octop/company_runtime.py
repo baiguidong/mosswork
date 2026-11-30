@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import signal
 import sys
 from typing import Any
 
 from octop.infra.company_runtime.rpc_errors import rpc_failure
 from octop.infra.company_runtime.runtime import EnterpriseRuntime
+from octop.infra.error_diagnostics import log_exception
 
 
 def main() -> None:
@@ -80,7 +82,16 @@ def main() -> None:
                         raise ValueError("unknown_runtime_method")
                     emit({"id": request.get("id"), "result": result})
                 except Exception as exc:
-                    emit({"id": request.get("id"), **rpc_failure(method, exc)})
+                    diagnostic_id = log_exception(
+                        logging.getLogger(__name__), f"Company RPC failed method={method}", exc
+                    )
+                    emit(
+                        {
+                            "id": request.get("id"),
+                            "diagnostic_id": diagnostic_id,
+                            **rpc_failure(method, exc),
+                        }
+                    )
         finally:
             await runtime.close()
 

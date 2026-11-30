@@ -5,9 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"mosswork.desktop/internal/company"
 )
@@ -32,27 +32,27 @@ func (a *App) requireLoginPanel(ctx context.Context) error {
 
 func (a *App) GetLoginConfig(ctx context.Context, address string) (company.CaptchaConfig, error) {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return company.CaptchaConfig{}, err
+		return company.CaptchaConfig{}, errors.WithStack(err)
 	}
 	return a.newCompanyClient().LoginConfig(ctx, address)
 }
 
 func (a *App) SaveLoginAddress(ctx context.Context, address string) error {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	base, err := company.ServerAddress(address)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
-	return a.store.saveConnection("company", base)
+	return errors.WithStack(a.store.saveConnection("company", base))
 }
 
 // The password stays in this request; it is never saved, logged or placed in an
 // event name. The returned session stays native until the selected origin loads.
 func (a *App) LoginCompany(ctx context.Context, input company.LoginInput) error {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if !a.loginBusy.CompareAndSwap(false, true) {
 		return errors.New("正在登录，请稍候 / Sign in already in progress")
@@ -61,23 +61,23 @@ func (a *App) LoginCompany(ctx context.Context, input company.LoginInput) error 
 	client := a.newCompanyClient()
 	base, result, err := client.Login(ctx, input)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	// A fresh account session must never inherit another login's local grants,
 	// including when both accounts use the same company server.
 	if err = a.rememberCompany(base, client, true); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if err = a.store.saveCompanyLogin(base, input.Remember, false); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	var nonce [24]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	target, err := a.companyUIEntry(base, hex.EncodeToString(nonce[:]))
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	pageOrigin := a.companyPageOriginLocked()
@@ -106,7 +106,7 @@ func (a *App) LoginCompany(ctx context.Context, input company.LoginInput) error 
 // The native bridge receives only the destination and the startup preference.
 func (a *App) OpenCompanyAccountLogin(ctx context.Context, address string, remember bool) error {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if !a.loginBusy.CompareAndSwap(false, true) {
 		return errors.New("正在登录，请稍候 / Sign in already in progress")
@@ -114,25 +114,25 @@ func (a *App) OpenCompanyAccountLogin(ctx context.Context, address string, remem
 	defer a.loginBusy.Store(false)
 	base, err := company.ServerAddress(address)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	client := a.newCompanyClient()
 	status, err := client.IdentityMode(ctx, base)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if status.Mode != "canonical" {
 		return errors.New("服务器登录方式已更改，请重新选择 / Sign-in method changed; select the server again")
 	}
 	if err = a.rememberCompany(base, client, true); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	target, err := a.companyUIEntry(base, "account")
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if err = a.store.saveCompanyLogin(base, remember, true); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.loginMu.Lock()
 	a.loginVisible, a.loginSession, a.resumeOrigin = false, nil, ""

@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"github.com/wailsapp/wails/v3/pkg/updater/providers/endpoint"
 )
@@ -72,7 +72,7 @@ func newSource(feed string, client *http.Client) (*Source, error) {
 	provider, err := endpoint.New(endpoint.Config{URL: feed, Channel: "stable", HTTPClient: &clientCopy,
 		Headers: map[string]string{"Cache-Control": "no-cache"}})
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return &Source{provider: provider, origin: origin}, nil
 }
@@ -88,10 +88,10 @@ func (s *Source) Check(ctx context.Context, req updater.CheckRequest) (*updater.
 	}
 	release, err := s.provider.Check(ctx, req)
 	if err != nil || release == nil {
-		return release, err
+		return release, errors.WithStack(err)
 	}
 	if err := s.validate(release); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	if release.Artifact.Platform != req.Platform || release.Artifact.Arch != req.Arch {
 		return nil, errors.New("desktop update architecture mismatch")
@@ -147,13 +147,13 @@ func (s *Source) validate(release *updater.Release) error {
 
 func (s *Source) Download(ctx context.Context, release *updater.Release, dst io.Writer, progress func(int64, int64)) error {
 	if err := s.validate(release); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	// The framework hashes the actual stream. Bound the stream independently
 	// of Content-Length and require its size to match the selected manifest.
 	writer := &boundedWriter{dst: dst, remaining: release.Artifact.Size}
 	if err := s.provider.Download(ctx, release, writer, progress); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if writer.remaining != 0 {
 		return errors.New("desktop update download is incomplete")
@@ -172,7 +172,7 @@ func (w *boundedWriter) Write(data []byte) (int, error) {
 	}
 	n, err := w.dst.Write(data)
 	w.remaining -= int64(n)
-	return n, err
+	return n, errors.WithStack(err)
 }
 
 // Target identifies the same application unit as the framework's swap helper.

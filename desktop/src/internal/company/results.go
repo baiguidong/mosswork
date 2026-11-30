@@ -2,10 +2,11 @@ package company
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/pkg/errors"
 )
 
 // Results exposes only receipts belonging to this connection's identity and active grants.
@@ -73,16 +74,16 @@ func (c *Client) ResultPath(operationID string) (string, error) {
 	}
 	path, err := relativePath(o.Result.Path, false)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err = noLinks(d.root, path, false); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	// If the granted directory has moved, fail rather than opening a replacement
 	// at the old pathname. File operations themselves continue using the root handle.
 	held, err := d.root.Stat(".")
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	named, err := os.Stat(d.root.Name())
 	if err != nil || !os.SameFile(held, named) {

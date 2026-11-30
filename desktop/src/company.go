@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 
+	"github.com/pkg/errors"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"mosswork.desktop/internal/company"
 )
@@ -43,15 +43,15 @@ func (a *App) SupportsLocalMode() bool { return !companyOnly }
 // Passwords and account tokens never participate in this connection check.
 func (a *App) ConfigureCompany(ctx context.Context, raw string) (string, error) {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	client := a.newCompanyClient()
 	base, err := client.CheckServer(ctx, raw)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err := a.selectCompany(base, client); err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	a.showWindow()
 	if a.companyWindow != nil {
@@ -62,7 +62,7 @@ func (a *App) ConfigureCompany(ctx context.Context, raw string) (string, error) 
 
 func (a *App) selectCompany(base string, client *company.Client) error {
 	if err := a.rememberCompany(base, client, false); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.showLogin(false)
 	return nil
@@ -72,7 +72,7 @@ func (a *App) rememberCompany(base string, client *company.Client, newSession bo
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
 	if err := a.store.saveConnection("company", base); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if newSession || base != a.companyURL {
 		a.stopCompanyRuntimeLocked()
@@ -97,7 +97,7 @@ func (a *App) rememberCompany(base string, client *company.Client, newSession bo
 
 func (a *App) UseLocalMode(ctx context.Context) error {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if companyOnly {
 		return errors.New("企业客户端请连接公司服务器 / Connect this company client to your server")
@@ -105,7 +105,7 @@ func (a *App) UseLocalMode(ctx context.Context) error {
 	a.companyMu.Lock()
 	if err := a.store.saveConnection("local", ""); err != nil {
 		a.companyMu.Unlock()
-		return err
+		return errors.WithStack(err)
 	}
 	if a.company != nil {
 		a.company.Close(true)
@@ -160,7 +160,7 @@ func (a *App) requireCompanyPanel(ctx context.Context) error {
 
 func (a *App) PairCompany(ctx context.Context, code string) error {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -171,12 +171,12 @@ func (a *App) PairCompany(ctx context.Context, code string) error {
 	if len(name) > 80 {
 		name = "mosswork desktop"
 	}
-	return a.company.Pair(ctx, a.companyURL, code, name, runtime.GOOS)
+	return errors.WithStack(a.company.Pair(ctx, a.companyURL, code, name, runtime.GOOS))
 }
 
 func (a *App) CompanyStatus(ctx context.Context) (company.Status, error) {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return company.Status{}, err
+		return company.Status{}, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -185,7 +185,7 @@ func (a *App) CompanyStatus(ctx context.Context) (company.Status, error) {
 
 func (a *App) DisconnectCompany(ctx context.Context) error {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -196,7 +196,7 @@ func (a *App) DisconnectCompany(ctx context.Context) error {
 
 func (a *App) CompanyGrants(ctx context.Context) ([]company.Grant, error) {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -204,14 +204,14 @@ func (a *App) CompanyGrants(ctx context.Context) ([]company.Grant, error) {
 }
 func (a *App) AddCompanyDirectory(ctx context.Context, writable, allowCompany bool) (company.Grant, error) {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return company.Grant{}, err
+		return company.Grant{}, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	client := a.company
 	a.companyMu.Unlock()
 	path, err := a.app.Dialog.OpenFile().CanChooseFiles(false).CanChooseDirectories(true).ResolvesAliases(true).AttachToWindow(a.companyWindow).PromptForSingleSelection()
 	if err != nil || path == "" {
-		return company.Grant{}, err
+		return company.Grant{}, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -222,15 +222,15 @@ func (a *App) AddCompanyDirectory(ctx context.Context, writable, allowCompany bo
 }
 func (a *App) RevokeCompanyDirectory(ctx context.Context, id string) error {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
-	return a.company.RevokeGrant(ctx, id)
+	return errors.WithStack(a.company.RevokeGrant(ctx, id))
 }
 func (a *App) CompanyResults(ctx context.Context) ([]company.FileResult, error) {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -238,23 +238,23 @@ func (a *App) CompanyResults(ctx context.Context) ([]company.FileResult, error) 
 }
 func (a *App) RevealCompanyResult(ctx context.Context, id string) error {
 	if err := a.requireCompanyPanel(ctx); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
 	path, err := a.company.ResultPath(id)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	if runtime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/open", "-R", path).Run()
+		return errors.WithStack(exec.Command("/usr/bin/open", "-R", path).Run())
 	}
 	if runtime.GOOS == "windows" {
 		command := exec.Command("explorer.exe", "/select,"+path)
 		if err := command.Start(); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
-		return command.Process.Release()
+		return errors.WithStack(command.Process.Release())
 	}
 	return errors.New("unsupported platform")
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"mosswork.desktop/internal/company"
+
+	"github.com/pkg/errors"
 )
 
 const workspaceEventPrefix = "desktop:workspace:"
@@ -48,13 +49,13 @@ func workspaceRuntimeAuthorized(base string, owner int64) bool {
 func saveWorkspace(base string, owner int64, path string) error {
 	name := workspaceSettingsPath(base, owner)
 	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	data, _ := json.Marshal(struct {
 		Path              string `json:"path"`
 		RuntimeAuthorized bool   `json:"runtime_authorized"`
 	}{path, path != ""})
-	return os.WriteFile(name, data, 0o600)
+	return errors.WithStack(os.WriteFile(name, data, 0o600))
 }
 
 // Keep each company's account separate, including when several employees use
@@ -87,14 +88,14 @@ func savedOrDefaultWorkspace(base string, owner int64) (string, error) {
 	if _, err := os.Stat(name); !os.IsNotExist(err) {
 		// An explicit clear stays cleared; unavailable saved folders are not
 		// silently replaced on reconnect.
-		return readWorkspace(base, owner), err
+		return readWorkspace(base, owner), errors.WithStack(err)
 	}
 	executable, _ := os.Executable()
 	home, _ := os.UserHomeDir()
 	scope := strings.TrimSuffix(filepath.Base(name), ".json")[:12]
 	folder, err := createDefaultWorkspace(filepath.Dir(executable), home, runtime.GOOS, scope)
 	if err != nil {
-		return "", err
+		return "", errors.WithStack(err)
 	}
 	if err := saveWorkspace(base, owner, folder); err != nil {
 		return "", errors.New("save_failed")
@@ -205,7 +206,7 @@ func (a *App) performWorkspaceAction(nonce, base, action, code string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if action == "renew" {
-		return client.Renew(ctx, base, code)
+		return errors.WithStack(client.Renew(ctx, base, code))
 	}
 	if action == "pair" {
 		name, _ := os.Hostname()

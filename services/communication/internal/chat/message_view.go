@@ -2,12 +2,12 @@ package chat
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pkg/errors"
 	"mosswork/communication/internal/auth"
 	"mosswork/communication/internal/httpx"
 	"mosswork/communication/internal/idgen"
@@ -41,18 +41,18 @@ func (s *Service) attachMessageAssets(ctx context.Context, item *messageItem) er
 	rows, err := s.D.Store.Pool.Query(ctx, `SELECT a.asset_id,ma.state,ma.purpose,ma.filename,ma.mime,ma.byte_size
         FROM message_attachments a JOIN media_assets ma ON ma.id=a.asset_id WHERE a.message_id=$1 ORDER BY a.position`, item.ID)
 	if err != nil {
-		return err
+		return errors.WithStack(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, state, purpose, name, mime string
 		var size int64
 		if err = rows.Scan(&id, &state, &purpose, &name, &mime, &size); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		item.Attachments = append(item.Attachments, map[string]any{"asset_id": id, "state": state, "purpose": purpose, "filename": name, "mime": mime, "size_bytes": size})
 	}
-	return rows.Err()
+	return errors.WithStack(rows.Err())
 }
 
 // A quote never bypasses the reader's clear marker or membership epochs.
@@ -67,11 +67,11 @@ func (s *Service) visibleMessage(ctx context.Context, conv, id, user, kind strin
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	seq, err := strconv.ParseInt(item.Seq, 10, 64)
 	if err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	if !s.visibleTo(ctx, nil, conv, user, kind, seq) {
 		return nil, nil
@@ -81,7 +81,7 @@ func (s *Service) visibleMessage(ctx context.Context, conv, id, user, kind strin
 	}
 	item.CreatedAt = created.UTC().Format(time.RFC3339)
 	if err = s.attachMessageAssets(ctx, &item); err != nil {
-		return nil, err
+		return nil, errors.WithStack(err)
 	}
 	return &item, nil
 }
@@ -117,32 +117,32 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 	conv := r.PathValue("id")
 	err := s.D.Store.Tx(r.Context(), func(tx pgx.Tx) error {
 		if !policy.Active(r.Context(), tx, a.UserID) {
-			return httpx.ErrAccountDisabled
+			return errors.WithStack(httpx.ErrAccountDisabled)
 		}
 		_, _, _, _, member, _, err := memberCheck(r.Context(), tx, conv, a.UserID)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if !member {
-			return httpx.ErrNotFound
+			return errors.WithStack(httpx.ErrNotFound)
 		}
 		var seq int64
 		// Serialize the deletion boundary with concurrent sends.
 		if err = tx.QueryRow(r.Context(), `SELECT last_seq FROM conversations WHERE id=$1 FOR UPDATE`, conv).Scan(&seq); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		_, err = tx.Exec(r.Context(), `INSERT INTO conversation_user_state(id,conversation_id,user_id,hidden_at_seq,cleared_through_seq,last_read_seq,pinned)
             VALUES($1,$2,$3,$4,$4,$4,false) ON CONFLICT(conversation_id,user_id) DO UPDATE
             SET hidden_at_seq=$4,cleared_through_seq=GREATEST(conversation_user_state.cleared_through_seq,$4),
             last_read_seq=GREATEST(conversation_user_state.last_read_seq,$4),pinned=false,updated_at=now()`, idgen.New("cus"), conv, a.UserID, seq)
 		if err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		if _, err = store.EmitSync(r.Context(), tx, a.UserID, "conversation.cleared", conv, 0, map[string]string{"conversation_id": conv}); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 		_, err = store.EmitSync(r.Context(), tx, a.UserID, "conversation.hidden", conv, 0, map[string]string{"conversation_id": conv})
-		return err
+		return errors.WithStack(err)
 	})
 	if err != nil {
 		httpx.WriteErrorOf(w, r, err)
