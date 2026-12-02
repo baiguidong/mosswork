@@ -36,7 +36,7 @@
 
 Windows EXE 和 macOS DMG 各一份，均放在 `mosswork-client-updates-<tag>.tar.gz`。私有化服务器用它们生成带部署地址的 ZIP，供首次安装和自动更新使用。
 
-客户端与服务端镜像并行构建。GitHub Release 汇总公开源码、组件 wheel、部署脚本、镜像和客户端归档，并生成 SHA-256 清单。CI 只上传到 GitHub。PR 检查可手动运行。离线部署需要安装脚本、校验清单、部署包、Linux amd64 镜像包和客户端归档。
+客户端与服务端镜像并行构建。正式版本的 macOS 应用和 DMG 使用 Developer ID 签名，并通过 Apple 公证、票据装订及 Gatekeeper 验证。GitHub Release 汇总公开源码、组件 wheel、部署脚本、镜像和客户端归档，并生成 SHA-256 清单。CI 只上传到 GitHub。PR 检查可手动运行。离线部署需要安装脚本、校验清单、部署包、Linux amd64 镜像包和客户端归档。
 
 部署命令和数据目录见[镜像一键部署](../docker/enterprise/INSTALL.md)。服务端 CLI 使用 `moss-server`；底层 Python 包和配置变量继续使用 `mosswork` / `MOSSWORK_`。
 

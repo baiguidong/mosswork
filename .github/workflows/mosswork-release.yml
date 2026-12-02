@@ -66,6 +66,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       signed_mac: ${{ steps.signing.outputs.enabled }}
+      bootstrap_mac: ${{ steps.signing.outputs.bootstrap }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -116,6 +117,10 @@ jobs:
             # Reject a tag pointing outside the default branch's history.
             git fetch --unshallow --no-tags origin "$DEFAULT_BRANCH"
             git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+            enabled=true
+          fi
+          echo "bootstrap=$enabled" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$QUALIFY" != true ]]; then
             enabled=true
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
@@ -221,7 +226,7 @@ jobs:
           npm ci --no-audit --replace-registry-host=never
           npm exec -- vite build
       - name: Download and verify the pinned Stack input
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -241,7 +246,7 @@ jobs:
           copy_private_bundle(root / 'stack-input', root / 'stack-bootstrap', 'arm64')
           PY
       - name: Check out the pinned Stack component signer
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         uses: actions/checkout@v4
         with:
           repository: sudoprivacy/sudostack
@@ -292,7 +297,7 @@ jobs:
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
         run: bash desktop/setup-macos-signing.sh
       - name: Sign the staged components and freeze their final pins
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         env:
           SIGN_IDENTITY: ${{ secrets.IDENTITY }}
           SIGN_TEAM: ${{ secrets.TEAM_ID }}
@@ -309,14 +314,18 @@ jobs:
           TARGET_PLATFORM: ${{ matrix.target }}
           TARGET_ARCH: ${{ matrix.arch }}
           COMPANY_URL: ${{ vars.MOSSWORK_COMPANY_URL }}
+          INCLUDE_BOOTSTRAP: ${{ runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true' }}
           SIGN_MAC: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' }}
           SIGN_IDENTITY: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.IDENTITY || '' }}
           SIGN_TEAM: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.TEAM_ID || '' }}
         run: |
           company_args=()
           if [[ -n "$COMPANY_URL" ]]; then company_args+=(--company-url "$COMPANY_URL"); fi
+          if [[ "$INCLUDE_BOOTSTRAP" == true ]]; then
+            company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap")
+          fi
           if [[ "$SIGN_MAC" == true ]]; then
-            company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap" --sign-identity "$SIGN_IDENTITY"
+            company_args+=(--sign-identity "$SIGN_IDENTITY"
                            --team-id "$SIGN_TEAM" --notary-profile mosswork-release)
           fi
           uv run --no-project python desktop/package-company.py \
@@ -324,12 +333,20 @@ jobs:
             "${company_args[@]}" \
             --runtime-dir desktop/portable/release --webview2-dir webview2 \
             --output "$RUNNER_TEMP/client"
+          if [[ "$SIGN_MAC" == true ]]; then
+            jq -e --arg team "$SIGN_TEAM" '.signing == "developer-id" and
+              .macos_distribution.team_identifier == $team and
+              (.macos_distribution.checks | index("gatekeeper") != null)' \
+              "$RUNNER_TEMP/client/company-package-status.json"
+          fi
       - name: Preserve Apple submission IDs for reconciliation
         if: always() && runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: macos-notary-receipts-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/build-company/notary-*.json
+          path: |
+            ${{ runner.temp }}/build-company/notary-*.json
+            ${{ runner.temp }}/client/company-package-status.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
@@ -466,7 +483,7 @@ jobs:
           cat > release-notes.md <<EOF
           mosswork ${RELEASE_VERSION}
 
-          Clients: macOS 13+ ARM64 DMG and Windows x64 EXE. Both include the local task runtime and FFmpeg. Windows includes offline WebView2 and is not Authenticode signed.
+          Clients: macOS 13+ ARM64 DMG and Windows x64 EXE. The macOS app and DMG are Developer ID signed, notarized by Apple and checked with Gatekeeper. Both clients include the local task runtime and FFmpeg. Windows includes offline WebView2 and is not Authenticode signed.
 
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
 

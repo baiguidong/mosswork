@@ -35,7 +35,7 @@ Allow `GITHUB_TOKEN` to write Releases. Packages permissions and registry creden
 
 Native automatic updates require a complete Mac application ZIP and a Windows executable with its matching runtime embedded, named `-update.zip` and `-update.exe`. Never use the NSIS installer as a replacement application executable. `tools/desktop_update_manifest.py` derives `desktop-update.json` from the actual files before the final `SHA256SUMS.txt` is written. The generator and native client share `desktop/src/internal/desktopupdate/targets.json`. Prereleases do not generate a stable feed.
 
-CI publishes to GitHub Releases. The server generates configured ZIPs for installation and updates from the Windows and macOS installers in the client archive.
+CI publishes to GitHub Releases. Release macOS apps and DMGs require Developer ID signing, Apple notarization, stapled tickets and Gatekeeper verification. The server generates configured ZIPs for installation and updates from the Windows and macOS installers in the client archive.
 
 All changes between formal releases accumulate in the enterprise repository and share one current pending-release entry point. Export candidate source from the complete worktree, including uncommitted changes and new tests from earlier fixes. Record verification status separately instead of splitting fixes into parallel pending releases. Keep older snapshots only for traceability.
 
