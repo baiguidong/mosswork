@@ -487,7 +487,7 @@ jobs:
 
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
 
-          Server: the separate client archive contains one native installer per platform. Enterprise login downloads and desktop updates use the same ZIP with the configured server address. Users of 0.0.13 can install 0.0.14 once from the login page. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
+          Server: the separate client archive contains one native installer per platform. The enterprise login page serves native installers with the configured server address encoded in the filename. Desktop updates use ZIP archives. Download a fresh installer from the enterprise login page to apply the server’s configured address. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
 
           Install on a Linux Docker host with shell tools, curl and Compose v2; Python is not required:
 

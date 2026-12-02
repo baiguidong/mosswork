@@ -252,7 +252,7 @@ def verify_distribution(dmg, update, team, identifier, architectures, version, *
     with tempfile.TemporaryDirectory(prefix="mosswork-signature-") as temporary:
         root = Path(temporary)
         with mounted_dmg(dmg, root / "mounted", runner=runner) as mount:
-            app = one_app(mount)
+            app = mount / "mosswork.app"
             dmg_identity = signed_app(app, team, identifier, architectures, version, runner=runner)
             dmg_files = content_manifest(app)
         runner("ditto", "-x", "-k", str(update), str(root / "update"))

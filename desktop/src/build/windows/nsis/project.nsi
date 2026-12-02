@@ -89,6 +89,26 @@ Section
         File "/oname=${MOSSWORK_COMPANY_RUNTIME_NAME}" "${MOSSWORK_COMPANY_RUNTIME_ZIP}"
     !endif
 
+    !ifdef MOSSWORK_COMPANY_OFFLINE
+        nsExec::ExecToStack '"$INSTDIR\${PRODUCT_EXECUTABLE}" --show-installer-origin "$EXEFILE"'
+        Pop $0
+        Pop $1
+        StrCmp $0 "0" 0 configFailed
+        StrCmp $1 "" configDone
+        MessageBox MB_OKCANCEL|MB_ICONINFORMATION "企业服务器 / Company server:$\r$\n$1" /SD IDOK IDOK applyConfig
+        Abort
+        applyConfig:
+        nsExec::ExecToStack '"$INSTDIR\${PRODUCT_EXECUTABLE}" --apply-installer-origin "$EXEFILE"'
+        Pop $0
+        Pop $1
+        StrCmp $0 "0" configDone
+        configFailed:
+        MessageBox MB_OK|MB_ICONSTOP "无法配置企业地址，请保留下载文件名并检查用户配置目录。 / Could not configure the company server. Keep the downloaded filename and check the settings directory." /SD IDOK
+        SetErrorLevel 1
+        Abort
+        configDone:
+    !endif
+
     ; Replace shortcuts from the previous display name during upgrades.
     Delete "$SMPROGRAMS\mosswork.lnk"
     Delete "$DESKTOP\mosswork.lnk"

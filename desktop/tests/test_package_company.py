@@ -262,7 +262,7 @@ def test_single_arch_build_needs_only_its_own_payload(
             Path(args[args.index("-o") + 1]).write_bytes(b"shell")
         elif args[:3] == ("wails3", "generate", "icons"):
             Path(args[args.index("-macfilename") + 1]).write_bytes(b"icon")
-        elif args[:2] == ("hdiutil", "create"):
+        elif args[0] == "uvx" and "dmgbuild" in args:
             Path(args[-1]).write_bytes(b"dmg")
         elif args[0] == "makensis":
             name = next(
@@ -363,8 +363,6 @@ def test_single_arch_build_needs_only_its_own_payload(
     updates = list(output.glob("*-update.*"))
     assert len(updates) == 1
     assert updates[0].name.startswith("mosswork-company-")
-    if platform == "darwin":
-        assert links == [("/Applications", output.parent / "build-company/dmg/Applications")]
     if platform == "windows":
         assert updates[0].read_bytes() == b"shell"
         assert not any("MOSSWORK_COMPANY_RUNTIME_ZIP=" in str(args) for args, _ in commands)
