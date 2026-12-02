@@ -81,6 +81,15 @@ jobs:
         run: |
           mkdir source
           tar -xzf "assets/mosswork-source-${RELEASE_TAG}.tar.gz" -C source
+      - uses: actions/checkout@v4
+        with:
+          ref: fd16a1b5115a92c31587bcfa3cc97a100a5176e6
+          path: release-verifier
+          sparse-checkout: desktop/macos_distribution.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Use the verifier that resolves the mounted application path
+        run: cp ../release-verifier/desktop/macos_distribution.py desktop/macos_distribution.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -218,6 +227,17 @@ jobs:
               (.macos_distribution.checks | index("gatekeeper") != null)' \
               "$RUNNER_TEMP/client/company-package-status.json"
           fi
+      - name: Preserve completed disk image and app archive for diagnosis
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-diagnostic-output
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/client/*.dmg
+            ${{ runner.temp }}/client/*-update.zip
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Preserve Apple submission IDs for reconciliation
         if: always() && runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
         uses: actions/upload-artifact@v4
