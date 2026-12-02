@@ -1,161 +1,40 @@
 name: mosswork release
 
-on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      qualify_clients_only:
-        description: 'Build and validate current native clients without publishing or changing a release'
-        type: boolean
-        default: false
-      sign_bootstrap_candidate:
-        description: 'Qualify the Developer ID signed and notarized macOS bootstrap client from main'
-        type: boolean
-        default: false
-      notary_submission_id:
-        description: 'Inspect a previous Apple submission by UUID without building or publishing'
-        type: string
-        required: false
+on: workflow_dispatch
 
 permissions:
   contents: read
-
-concurrency:
-  group: mosswork-release-${{ github.ref }}
-  cancel-in-progress: false
+  actions: read
 
 jobs:
-  notary-status:
-    name: Check an existing Apple notarization
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.notary_submission_id != '' && github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' }}
-    runs-on: macos-15
-    timeout-minutes: 10
-    environment: mosswork-macos-release
-    steps:
-      - name: Read Apple's status for the supplied submission
-        env:
-          SUBMISSION_ID: ${{ inputs.notary_submission_id }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          TEAM_ID: ${{ secrets.TEAM_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$SUBMISSION_ID" =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]] || {
-            echo "Supply an Apple submission UUID." >&2; exit 2;
-          }
-          xcrun notarytool store-credentials mosswork-status --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APPLE_ID_PASSWORD"
-          xcrun notarytool info "$SUBMISSION_ID" --keychain-profile mosswork-status --output-format json > "$RUNNER_TEMP/notary-status.json"
-          jq -e --arg id "$SUBMISSION_ID" 'select((.id | ascii_downcase) == ($id | ascii_downcase)) | {id, status}' "$RUNNER_TEMP/notary-status.json" | tee -a "$GITHUB_STEP_SUMMARY"
-          if jq -e '.status == "Invalid" or .status == "Rejected"' "$RUNNER_TEMP/notary-status.json" >/dev/null; then
-            xcrun notarytool log "$SUBMISSION_ID" --keychain-profile mosswork-status "$RUNNER_TEMP/notary-log.json"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: notary-status-${{ inputs.notary_submission_id }}
-          path: ${{ runner.temp }}/notary-*.json
-          if-no-files-found: error
-          retention-days: 1
-
   source:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.notary_submission_id == '' }}
-    name: Verify tag and export source
+    name: Verify the existing v0.0.15 build
+    if: github.ref == 'refs/heads/release/v0.0.15-macos'
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
-      signed_mac: ${{ steps.signing.outputs.enabled }}
-      bootstrap_mac: ${{ steps.signing.outputs.bootstrap }}
+      tag: v0.0.15
+      version: 0.0.15
+      prerelease: 'false'
+      signed_mac: 'true'
+      bootstrap_mac: ${{ steps.pin.outputs.bootstrap }}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: '3.12'
-          enable-cache: true
-      - id: version
-        name: Require a tag matching the package version
+          ref: refs/tags/v0.0.15
+      - id: pin
+        name: Match the release tag to the original CI source and artifacts
         env:
-          QUALIFY_CLIENTS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.qualify_clients_only || false }}
-        run: |
-          uv run --no-project python - <<'PY'
-          import json, os, re, tomllib
-          from pathlib import Path
-          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
-          worker_version = json.loads(Path('packages/sudograph-worker/package.json').read_text())['version']
-          if worker_version != version:
-              raise SystemExit('Sudograph worker version must match the application release version.')
-          tag = os.environ['GITHUB_REF_NAME']
-          qualification = os.environ['QUALIFY_CLIENTS_ONLY'] == 'true'
-          if qualification:
-              tag = f'v{version}'
-              print('CLIENT QUALIFICATION ONLY: no GitHub publication or tag changes.')
-          elif os.environ['GITHUB_REF_TYPE'] != 'tag' or tag != f'v{version}':
-              raise SystemExit('Run on a v<pyproject.toml version> tag; no version is changed automatically.')
-          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._-]*', version):
-              raise SystemExit('Version cannot be used as a Docker tag')
-          prerelease = not bool(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write(f'tag={tag}\nversion={version}\nprerelease={str(prerelease).lower()}\n')
-          PY
-      - name: Select the macOS signing path
-        id: signing
-        env:
-          SIGN_CANDIDATE: ${{ inputs.sign_bootstrap_candidate || false }}
-          QUALIFY: ${{ inputs.qualify_clients_only || false }}
-          SIGNED_RELEASE_TAG: ${{ vars.MOSSWORK_SIGNED_BOOTSTRAP_RELEASE_TAG }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP_TAG: ${{ vars.MOSSWORK_SIGNED_BOOTSTRAP_RELEASE_TAG }}
         run: |
           set -euo pipefail
-          enabled=false
-          if [[ "$SIGN_CANDIDATE" == true ]]; then
-            [[ "$QUALIFY" == true && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || {
-              echo 'Signed candidate qualification requires the default branch and qualify_clients_only.' >&2; exit 1;
-            }
-            enabled=true
-          elif [[ -n "$SIGNED_RELEASE_TAG" && "$GITHUB_REF" == "refs/tags/$SIGNED_RELEASE_TAG" ]]; then
-            # Reject a tag pointing outside the default branch's history.
-            git fetch --unshallow --no-tags origin "$DEFAULT_BRANCH"
-            git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
-            enabled=true
-          fi
-          echo "bootstrap=$enabled" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$QUALIFY" != true ]]; then
-            enabled=true
-          fi
-          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
-      - name: Refuse overwriting a published release
-        if: ${{ !inputs.qualify_clients_only }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || {
-              echo 'This tag already has a published release; choose a new tag.' >&2; exit 1;
-            }
-          fi
-      - name: Export the complete public source and deployment assets
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          python3 tools/export_public_source.py --output "$RUNNER_TEMP/source"
-          python3 tools/check_public_source.py --root "$RUNNER_TEMP/source"
-          mkdir -p "$RUNNER_TEMP/release"
-          tar -czf "$RUNNER_TEMP/release/mosswork-source-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/source" .
-          for package in moss-harness moss-memory moss-browser moss-gateway; do
-            uv build --project "$RUNNER_TEMP/source" --package "$package" --wheel --out-dir "$RUNNER_TEMP/release"
-          done
-          sed -e "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" -e "s|github.com/sudoprivacy/mosswork|github.com/${GITHUB_REPOSITORY}|g" scripts/install-moss-server.sh > "$RUNNER_TEMP/release/install-moss-server.sh"
-          chmod +x "$RUNNER_TEMP/release/install-moss-server.sh"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: public-source
-          path: ${{ runner.temp }}/release/*
-          if-no-files-found: error
-          retention-days: 1
+          sha=4c4f99864cd4e2dc4ec53e1e516dabed25e78fa0
+          test "$(git rev-parse HEAD)" = "$sha"
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/46831946796 |
+            jq -e --arg sha "$sha" '.head_sha == $sha and .head_branch == "v0.0.15" and .path == ".github/workflows/mosswork-release.yml"'
+          bootstrap=false
+          if [[ "$BOOTSTRAP_TAG" == v0.0.15 ]]; then bootstrap=true; fi
+          echo "bootstrap=$bootstrap" >> "$GITHUB_OUTPUT"
 
   client:
     name: Client (${{ matrix.platform }})
@@ -163,6 +42,7 @@ jobs:
     # GitHub requires contents write access to read draft release assets.
     permissions:
       contents: write
+      actions: read
     runs-on: ${{ matrix.os }}
     environment:
       name: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' && 'mosswork-macos-release' || 'client-build' }}
@@ -173,13 +53,9 @@ jobs:
       matrix:
         include:
           - platform: darwin-arm64
-            os: macos-15
+            os: macos-26
             target: darwin
             arch: arm64
-          - platform: windows-amd64
-            os: windows-2022
-            target: windows
-            arch: amd64
     defaults:
       run:
         shell: bash
@@ -195,7 +71,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: public-source
+          github-token: ${{ github.token }}
+          run-id: 46831946796
+          artifact-ids: 15580278131
+          merge-multiple: true
           path: assets
       - name: Extract verified source
         working-directory: .
@@ -358,80 +237,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  image:
-    if: ${{ !inputs.qualify_clients_only }}
-    name: Server images (${{ matrix.arch }})
-    needs: source
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            os: ubuntu-24.04
-    env:
-      RELEASE_TAG: ${{ needs.source.outputs.tag }}
-      RELEASE_VERSION: ${{ needs.source.outputs.version }}
-      IMAGE_ARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: public-source
-          path: ${{ runner.temp }}/assets
-      - name: Extract verified source
-        run: |
-          mkdir "$RUNNER_TEMP/source"
-          tar -xzf "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/source"
-      - name: Build and export architecture images
-        working-directory: ${{ runner.temp }}/source
-        run: |
-          set -euo pipefail
-          app="moss-server:${RELEASE_VERSION}"
-          im="moss-server-im:${RELEASE_VERSION}"
-          database=postgres:17.11-bookworm
-          # The native Docker builder can resolve the local base image in stage two.
-          docker build -f docker/Dockerfile -t moss-server-base:build .
-          docker build -f docker/enterprise/Dockerfile --build-arg APP_IMAGE=moss-server-base:build \
-            --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --label org.opencontainers.image.title=moss-server -t "$app" .
-          docker build --build-arg TARGETOS=linux --build-arg "TARGETARCH=${IMAGE_ARCH}" \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            -t "$im" services/communication
-          test "$(docker image inspect --format '{{.Architecture}}' "$app")" = "$IMAGE_ARCH"
-          test "$(docker image inspect --format '{{.Architecture}}' "$im")" = "$IMAGE_ARCH"
-          docker pull "$database"
-          test "$(docker image inspect --format '{{.Architecture}}' "$database")" = "$IMAGE_ARCH"
-          mkdir -p "$RUNNER_TEMP/images"
-          docker image inspect "$app" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
-          docker image save "$app" "$im" "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
-      - name: Assemble the deployment archive
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
-          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
-          cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
-          sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
-          tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
-            gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: server-linux-${{ matrix.arch }}
-          path: ${{ runner.temp }}/images/*
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
   publish:
-    if: ${{ !inputs.qualify_clients_only }}
     name: Publish server bundles and downloadable clients
-    needs: [source, client, image]
+    needs: [source, client]
+    concurrency: mosswork-release-refs/tags/v0.0.15
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -440,16 +253,26 @@ jobs:
       PRERELEASE: ${{ needs.source.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.0.15
       - uses: actions/download-artifact@v4
         with:
           path: release
-          pattern: '{public-source,server-linux-amd64}'
+          github-token: ${{ github.token }}
+          run-id: 46831946796
+          artifact-ids: 15580278131,15581275252
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           path: clients
-          pattern: 'client-*'
+          github-token: ${{ github.token }}
+          run-id: 46831946796
+          artifact-ids: 15580833590
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: clients
+          name: client-darwin-arm64
       - name: Check assets and create checksums
         working-directory: release
         run: |
