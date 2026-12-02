@@ -207,7 +207,7 @@ cd dashboard && npx tsc -b             # frontend typecheck (after UI changes)
 make build-frontend                     # dashboard/ → src/octop/dashboard/
 ```
 
-**本地提交钩子**默认通过 `SKIP_PRECOMMIT=1 git commit …` 跳过。提交前单独运行受影响模块及关联检查。维护者明确要求运行提交钩子时，使用 `git -c core.hooksPath=.githooks commit …`。
+**本地提交钩子**默认关闭。提交前单独运行受影响模块及关联检查。维护者明确要求运行提交钩子时，使用 `SKIP_PRECOMMIT=0 git -c core.hooksPath=.githooks commit …`。
 
 ## 7. Key patterns
 
