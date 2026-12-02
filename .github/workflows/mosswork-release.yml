@@ -210,6 +210,8 @@ jobs:
           go-version-file: source/desktop/src/go.mod
           cache-dependency-path: source/desktop/src/go.sum
       - name: Build dashboard
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         working-directory: source/dashboard
         run: |
           # npm 11 treats the lockfile's relative file: tarball as a registry
@@ -217,7 +219,7 @@ jobs:
           # dashboard/.npmrc. Disable host rewriting so the vendored SheetJS
           # package resolves from the exported source tree on every runner.
           npm ci --no-audit --replace-registry-host=never
-          npm run build
+          npm exec -- vite build
       - name: Download and verify the pinned Stack input
         if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
         env:
