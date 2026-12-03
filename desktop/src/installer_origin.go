@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -84,13 +83,9 @@ func writeInstallerOrigin(origin string) error {
 	return os.Rename(staged.Name(), settingsPath())
 }
 
-func handleInstallerOrigin(mode, filename string) error {
+func applyInstallerOrigin(filename string) error {
 	origin, err := windowsInstallerOrigin(filename)
 	if err != nil {
-		return err
-	}
-	if mode == "--show-installer-origin" {
-		_, err = fmt.Fprint(os.Stdout, origin)
 		return err
 	}
 	return writeInstallerOrigin(origin)
