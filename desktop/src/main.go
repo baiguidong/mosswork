@@ -402,7 +402,7 @@ func main() {
 	// Helpers must run before tool preparation, account loading or GUI startup.
 	updater.HandleHelperMode()
 	if runtime.GOOS == "windows" && companyOnly && len(os.Args) == 3 && os.Args[1] == "--apply-installer-origin" {
-		if err := applyInstallerOrigin(os.Args[2]); err != nil {
+		if err := writeInstallerOrigin(windowsInstallerOrigin(os.Args[2])); err != nil {
 			log.Print(err)
 			os.Exit(1)
 		}

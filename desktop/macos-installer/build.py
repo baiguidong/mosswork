@@ -24,7 +24,6 @@ shutil.copyfile(args.icon, contents / "Resources/icons.icns")
     "CFBundleShortVersionString": args.version,
     "CFBundleVersion": args.version,
     "LSMinimumSystemVersion": "13.0",
-    "MossworkReleaseName": f"mosswork-company-macos-arm64-{args.version}",
 }))
 subprocess.run(["swiftc", "-O", "-target", "arm64-apple-macos13", Path(__file__).with_name("main.swift"),
                 "-o", contents / "MacOS/install"], check=True)

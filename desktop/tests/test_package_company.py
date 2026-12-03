@@ -20,6 +20,14 @@ _spec.loader.exec_module(module)
 
 
 class CompanyPackageTest(unittest.TestCase):
+    def test_windows_server_preconfiguration_cannot_abort_installation(self):
+        script = (
+            Path(__file__).resolve().parents[1] / "src/build/windows/nsis/project.nsi"
+        ).read_text()
+        commands = script.split("!ifdef MOSSWORK_COMPANY_OFFLINE", 1)[1].split("!endif", 1)[0]
+        self.assertIn('--apply-installer-origin "$EXEFILE"', commands)
+        self.assertNotRegex(commands, r"(?im)^\s*(?:Abort|MessageBox|SetErrorLevel)\b")
+
     def test_uninstall_preserves_employee_workspace_files(self):
         script = (
             Path(__file__).resolve().parents[1] / "src/build/windows/nsis/project.nsi"

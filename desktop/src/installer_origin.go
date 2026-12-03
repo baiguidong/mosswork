@@ -15,30 +15,26 @@ import (
 
 var installerCopySuffix = regexp.MustCompile(`(?: \([0-9]+\)|-[0-9]+)$`)
 
-func windowsInstallerOrigin(name string) (string, error) {
+func windowsInstallerOrigin(name string) string {
 	ext := filepath.Ext(name)
 	if !strings.EqualFold(ext, ".exe") {
-		return "", errors.New("invalid installer filename")
+		return ""
 	}
 	stem := installerCopySuffix.ReplaceAllString(strings.TrimSuffix(name, ext), "")
-	if stem == "mosswork-default" || stem == "mosswork-company-windows-amd64-"+desktopVersion ||
-		stem == "mosswork-company-windows-arm64-"+desktopVersion {
-		return "", nil
-	}
 	token, ok := strings.CutPrefix(stem, "mosswork-")
 	token, companyFile := strings.CutSuffix(token, ".company")
 	if !ok || !companyFile || len(token) > 224 || strings.ContainsAny(token, "\r\n") {
-		return "", errors.New("invalid enterprise installer filename")
+		return ""
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	if err != nil || !utf8.Valid(raw) {
-		return "", errors.New("invalid enterprise installer address encoding")
+		return ""
 	}
 	origin, err := company.BaseURL(string(raw))
 	if err != nil || origin != string(raw) {
-		return "", errors.New("invalid enterprise installer address")
+		return ""
 	}
-	return origin, nil
+	return origin
 }
 
 // Preserve preferences written by older or newer clients when provisioning an installation.
@@ -81,12 +77,4 @@ func writeInstallerOrigin(origin string) error {
 		return closeErr
 	}
 	return os.Rename(staged.Name(), settingsPath())
-}
-
-func applyInstallerOrigin(filename string) error {
-	origin, err := windowsInstallerOrigin(filename)
-	if err != nil {
-		return err
-	}
-	return writeInstallerOrigin(origin)
 }

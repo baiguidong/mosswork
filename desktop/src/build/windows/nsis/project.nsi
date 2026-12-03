@@ -90,13 +90,9 @@ Section
     !endif
 
     !ifdef MOSSWORK_COMPANY_OFFLINE
+        ; Server preconfiguration is optional. Continue if it cannot be applied.
         nsExec::Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}" --apply-installer-origin "$EXEFILE"'
         Pop $0
-        StrCmp $0 "0" configDone
-        MessageBox MB_OK|MB_ICONSTOP "无法配置企业地址，请保留下载文件名并检查用户配置目录。 / Could not configure the company server. Keep the downloaded filename and check the settings directory." /SD IDOK
-        SetErrorLevel 1
-        Abort
-        configDone:
     !endif
 
     ; Replace shortcuts from the previous display name during upgrades.

@@ -28,26 +28,25 @@ func mountedImage(for bundle: URL = Bundle.main.bundleURL) throws -> URL {
     throw InstallError("请从下载的安装磁盘映像中打开安装器。")
 }
 
-func deployment(_ image: URL) throws -> URL? {
+func deployment(_ image: URL) -> URL? {
+    guard image.pathExtension.lowercased() == "dmg" else { return nil }
     // Safari appends "-2" and Chrome appends " (1)" to repeated downloads.
     let stem = image.deletingPathExtension().lastPathComponent.replacingOccurrences(
         of: #"(?: \(\d+\)|-\d+)$"#, with: "", options: .regularExpression)
-    if stem == "mosswork-default" || stem == Bundle.main.object(forInfoDictionaryKey: "MossworkReleaseName") as? String {
-        return nil
-    }
     let prefix = "mosswork-"
     // A dot terminates the token so browser suffixes cannot consume Base64URL bytes.
-    guard stem.hasPrefix(prefix), stem.hasSuffix(".company") else {
-        throw InstallError("请从企业登录页重新下载 DMG，并保留下载文件名。")
-    }
-    var encoded = String(stem.dropFirst(prefix.count).dropLast(".company".count))
+    let suffix = ".company"
+    guard stem.hasPrefix(prefix), stem.hasSuffix(suffix) else { return nil }
+    let token = String(stem.dropFirst(prefix.count).dropLast(suffix.count))
+    guard token.utf8.count <= 224, !token.contains("=") else { return nil }
+    var encoded = token
         .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
     guard let data = Data(base64Encoded: encoded), let value = String(data: data, encoding: .utf8),
           let components = URLComponents(string: value), ["https", "http"].contains(components.scheme),
           let host = components.host, !host.isEmpty, components.user == nil, components.password == nil,
           components.query == nil, components.fragment == nil, components.path.isEmpty,
-          let origin = components.url else { throw InstallError("安装包文件名中的服务器地址无效。") }
+          let origin = components.url else { return nil }
     return origin
 }
 
@@ -96,12 +95,13 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.activate(ignoringOtherApps: true)
 do {
-    let origin = try deployment(mountedImage())
+    let origin = (try? mountedImage()).flatMap(deployment)
     let client = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("mosswork.app")
     let target = URL(fileURLWithPath: "/Applications/mosswork.app")
     let alert = NSAlert()
     alert.messageText = "安装 mosswork"
-    alert.informativeText = "安装位置：" + target.path + "\n企业服务器：" + (origin?.absoluteString ?? "使用客户端默认设置")
+    alert.informativeText = "安装位置：" + target.path
+    if let origin { alert.informativeText += "\n企业服务器：" + origin.absoluteString }
     alert.addButton(withTitle: "安装")
     alert.addButton(withTitle: "取消")
     if alert.runModal() == .alertFirstButtonReturn {
@@ -109,7 +109,7 @@ do {
             throw InstallError("请先退出正在运行的 mosswork，再安装。")
         }
         try install(client, at: target)
-        if let origin { try configure(origin) }
+        if let origin { try? configure(origin) }
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 } catch { NSAlert(error: error).runModal() }

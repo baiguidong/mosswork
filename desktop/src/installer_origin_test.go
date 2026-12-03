@@ -10,29 +10,34 @@ func TestWindowsInstallerOrigin(t *testing.T) {
 	for name, want := range map[string]string{
 		"mosswork-default (2).exe":                                     "",
 		"mosswork-company-windows-amd64-" + desktopVersion + ".exe":    "",
+		"员工安装包.exe":                                                    "",
+		"mosswork-Q+.company.exe":                                      "",
+		"mosswork-Lw==.company.exe":                                    "",
+		"mosswork-YQ.company.exe":                                      "",
 		"mosswork-aHR0cHM6Ly9haXdvcmsuc2hhbmhhaW9wYy5jb20.company.exe": "https://aiwork.shanhaiopc.com",
 		"mosswork-aHR0cHM6Ly_kuIAuZXhhbXBsZQ.company (12).exe":         "https://一.example",
 		"mosswork-aHR0cHM6Ly9hYuS-gGEuZXhhbXBsZQ.company-2.EXE":        "https://ab侀a.example",
 	} {
-		got, err := windowsInstallerOrigin(name)
-		if err != nil || got != want {
-			t.Errorf("%s: %q, %v", name, got, err)
-		}
-	}
-	for _, name := range []string{"unknown.exe", "mosswork-Q+.company.exe", "mosswork-Lw==.company.exe", "mosswork-YQ.company.exe"} {
-		if _, err := windowsInstallerOrigin(name); err == nil {
-			t.Errorf("accepted %q", name)
+		if got := windowsInstallerOrigin(name); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
 		}
 	}
 }
 
 func TestWindowsInstallerPreferences(t *testing.T) {
 	t.Setenv("MOSSWORK_HOME", t.TempDir())
+	renamed := windowsInstallerOrigin("员工安装包.exe")
+	if err := writeInstallerOrigin(renamed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(settingsPath()); !os.IsNotExist(err) {
+		t.Fatalf("renamed installer should leave fresh settings absent: %v", err)
+	}
 	original := []byte(`{"companyUrl":"https://old.example","companyRemember":true,"companyAccountLogin":true,"extra":7}`)
 	if err := os.WriteFile(settingsPath(), original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, origin := range []string{"", "https://old.example", "https://new.example"} {
+	for _, origin := range []string{renamed, "https://old.example", "https://new.example"} {
 		if err := writeInstallerOrigin(origin); err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +51,7 @@ func TestWindowsInstallerPreferences(t *testing.T) {
 		}
 		if origin == "" {
 			if string(b) != string(original) {
-				t.Fatal("default changed preferences")
+				t.Fatal("renamed installer changed preferences")
 			}
 			continue
 		}
